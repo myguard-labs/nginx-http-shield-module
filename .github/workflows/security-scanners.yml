@@ -1,4 +1,4 @@
-# sync-sha: d0a8dead94bc3f1612eef1aa4b6485e8d752f167ee47256771a62060c361a8df
+# sync-sha: 107cbfbc2b8d2931953471693f937530b1a2fa445e00df5571f442c3cb6c09e7
 name: Security scanners
 
 # Static/security scanners gate on every PR/push — flawfinder (gate on >=4),
@@ -13,8 +13,8 @@ name: Security scanners
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   # Pinned so a scanner release cannot silently change the gate.
-  SEMGREP_VERSION: "1.185.0"
-  ZIZMOR_VERSION: "1.32.0"
+  SEMGREP_VERSION: "1.187.0"
+  ZIZMOR_VERSION: "1.33.1"
 
 on:
   workflow_dispatch: {}
