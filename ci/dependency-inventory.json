@@ -4,38 +4,38 @@
   "dependencies": [
     {
       "id": "nginx-mainline",
-      "version": "1.31.8",
+      "version": "1.31.10",
       "scope": "runtime-build",
-      "archive_sha256": "0652b760b3b772d2ec17b47c2fc15d9a95e6fe35cd5b877eadc1a62d9bc75af1",
+      "archive_sha256": "a9b690957fca84abdae8a9b52d66b1bb459282d7f01fe4b94b498ed8e977bdb3",
       "upstream": "https://github.com/nginx/nginx",
-      "upstream_ref": "refs/tags/release-1.31.8",
-      "resolved_commit": "140aa942711868a8daeb95810bc9a81f272ada72",
+      "upstream_ref": "refs/tags/release-1.31.10",
+      "resolved_commit": "6c42faed5ed3b296074dfe59dea3d9312118702f",
       "osv_query": {
-        "commit": "140aa942711868a8daeb95810bc9a81f272ada72"
+        "commit": "6c42faed5ed3b296074dfe59dea3d9312118702f"
       }
     },
     {
       "id": "nginx-stable",
-      "version": "1.30.6",
+      "version": "1.30.8",
       "scope": "compatibility-build",
-      "archive_sha256": "3cf46f5ed7504d460125866b7bea99fb357f31d887e2e63b35503310e9b8b6c8",
+      "archive_sha256": "f867314ada32e717b949930859656c48a72dc6657aec598db58af2f98a40e1c1",
       "upstream": "https://github.com/nginx/nginx",
-      "upstream_ref": "refs/tags/release-1.30.6",
-      "resolved_commit": "fb0e979c6dd63c018958b41eeb844947c5c21264",
+      "upstream_ref": "refs/tags/release-1.30.8",
+      "resolved_commit": "07c14df1341e261a400b37970eca8cfa275854c0",
       "osv_query": {
-        "commit": "fb0e979c6dd63c018958b41eeb844947c5c21264"
+        "commit": "07c14df1341e261a400b37970eca8cfa275854c0"
       }
     },
     {
       "id": "angie",
-      "version": "1.12.4",
+      "version": "1.12.6",
       "scope": "compatibility-build",
-      "archive_sha256": "b236f152adb543fb6e4a94f271b873cdc0d48d570f86b1bd04435f85843f4527",
+      "archive_sha256": "6e5875a9e425119f26499876ec10115fd84d2e632f421e299db0142c31d6b15e",
       "upstream": "https://github.com/webserver-llc/angie",
-      "upstream_ref": "refs/tags/Angie-1.12.4",
-      "resolved_commit": "99545ea3646779630168c6589b0196c90d44350a",
+      "upstream_ref": "refs/tags/Angie-1.12.6",
+      "resolved_commit": "0d9fbdb1df8a25a0e3868a310e247f397b1c2a87",
       "osv_query": {
-        "commit": "99545ea3646779630168c6589b0196c90d44350a"
+        "commit": "0d9fbdb1df8a25a0e3868a310e247f397b1c2a87"
       }
     },
     {
@@ -94,12 +94,12 @@
     },
     {
       "id": "github-codeql-action",
-      "version": "33d7b85da1a04171e211befe2c739303b9a4c066",
+      "version": "915412ff23e8b7659517e607487dbeae018f2934",
       "scope": "ci-action",
       "upstream": "https://github.com/github/codeql-action",
-      "resolved_commit": "33d7b85da1a04171e211befe2c739303b9a4c066",
+      "resolved_commit": "915412ff23e8b7659517e607487dbeae018f2934",
       "osv_query": {
-        "commit": "33d7b85da1a04171e211befe2c739303b9a4c066"
+        "commit": "915412ff23e8b7659517e607487dbeae018f2934"
       }
     },
     {
@@ -114,7 +114,7 @@
     },
     {
       "id": "semgrep",
-      "version": "1.185.0",
+      "version": "1.187.0",
       "scope": "security-tool",
       "upstream": "https://pypi.org/project/semgrep/",
       "osv_query": {
@@ -122,12 +122,12 @@
           "ecosystem": "PyPI",
           "name": "semgrep"
         },
-        "version": "1.185.0"
+        "version": "1.187.0"
       }
     },
     {
       "id": "zizmor",
-      "version": "1.32.0",
+      "version": "1.33.1",
       "scope": "security-tool",
       "upstream": "https://pypi.org/project/zizmor/",
       "osv_query": {
@@ -135,12 +135,12 @@
           "ecosystem": "PyPI",
           "name": "zizmor"
         },
-        "version": "1.32.0"
+        "version": "1.33.1"
       }
     },
     {
       "id": "ruff",
-      "version": "0.17.5",
+      "version": "0.17.6",
       "scope": "lint-tool",
       "upstream": "https://pypi.org/project/ruff/",
       "osv_query": {
@@ -148,7 +148,7 @@
           "ecosystem": "PyPI",
           "name": "ruff"
         },
-        "version": "0.17.5"
+        "version": "0.17.6"
       }
     },
     {
@@ -194,32 +194,32 @@
     {
       "path": ".github/versions.env",
       "pattern": "(?m)^NGINX_VERSION=([^\\n]+)$",
-      "expected": "1.31.8"
+      "expected": "1.31.10"
     },
     {
       "path": ".github/versions.env",
       "pattern": "(?m)^NGINX_VERSION_SHA256=([^\\n]+)$",
-      "expected": "0652b760b3b772d2ec17b47c2fc15d9a95e6fe35cd5b877eadc1a62d9bc75af1"
+      "expected": "a9b690957fca84abdae8a9b52d66b1bb459282d7f01fe4b94b498ed8e977bdb3"
     },
     {
       "path": ".github/versions.env",
       "pattern": "(?m)^NGINX_STABLE=([^\\n]+)$",
-      "expected": "1.30.6"
+      "expected": "1.30.8"
     },
     {
       "path": ".github/versions.env",
       "pattern": "(?m)^NGINX_STABLE_SHA256=([^\\n]+)$",
-      "expected": "3cf46f5ed7504d460125866b7bea99fb357f31d887e2e63b35503310e9b8b6c8"
+      "expected": "f867314ada32e717b949930859656c48a72dc6657aec598db58af2f98a40e1c1"
     },
     {
       "path": ".github/versions.env",
       "pattern": "(?m)^ANGIE_VERSION=([^\\n]+)$",
-      "expected": "1.12.4"
+      "expected": "1.12.6"
     },
     {
       "path": ".github/versions.env",
       "pattern": "(?m)^ANGIE_VERSION_SHA256=([^\\n]+)$",
-      "expected": "b236f152adb543fb6e4a94f271b873cdc0d48d570f86b1bd04435f85843f4527"
+      "expected": "6e5875a9e425119f26499876ec10115fd84d2e632f421e299db0142c31d6b15e"
     },
     {
       "path": ".github/workflows/windows-build.yml",
@@ -249,17 +249,17 @@
     {
       "path": "ci/linter/install-linters.sh",
       "pattern": "semgrep==([0-9.]+)",
-      "expected": "1.185.0"
+      "expected": "1.187.0"
     },
     {
       "path": "ci/linter/install-linters.sh",
       "pattern": "zizmor==([0-9.]+)",
-      "expected": "1.32.0"
+      "expected": "1.33.1"
     },
     {
       "path": "ci/linter/install-linters.sh",
       "pattern": "ruff==([0-9.]+)",
-      "expected": "0.17.5"
+      "expected": "0.17.6"
     },
     {
       "path": ".pre-commit-config.yaml",
