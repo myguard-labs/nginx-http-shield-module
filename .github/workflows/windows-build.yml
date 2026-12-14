@@ -1,4 +1,4 @@
-# sync-sha: 6a3543c28ef7388bb290056848f884663e268a4c61f41f0b64cb7582897eb439
+# sync-sha: bf184ae61eb39ceb88614cce43be83097c14e34e392f461739753f9089e213bc
 name: Windows build
 
 on:
@@ -202,7 +202,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up MSYS2
-        uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2.32.0
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: MINGW64
           update: false
