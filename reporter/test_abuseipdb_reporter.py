@@ -3,8 +3,8 @@
 
 The module has a hyphenated filename (not importable by name), so it is loaded
 via importlib. No network is touched: Reporter is exercised in dry-run mode or
-with its urlopen call monkeypatched, and time is passed in explicitly (the code
-takes `now` as a parameter everywhere), so the tests are deterministic.
+with its transport and, where needed, clock monkeypatched, so the tests are
+deterministic.
 """
 
 from __future__ import annotations
@@ -889,6 +889,7 @@ def test_parse_retry_after_unicode_digits_are_none_not_crash():
 
 def test_reporter_429_unicode_retry_after_does_not_crash(monkeypatch):
     """Full 429 path with a Unicode-digit Retry-After: RETRY, not a crash (F2)."""
+    monkeypatch.setattr(mod.time, "time", lambda: 0.0)
     import urllib.error
 
     def boom(req, timeout):
@@ -962,6 +963,7 @@ def test_reporter_429_http_date_retry_after(monkeypatch):
     import urllib.error
 
     now = dt.datetime(2015, 10, 21, 7, 28, 0, tzinfo=dt.UTC).timestamp()
+    monkeypatch.setattr(mod.time, "time", lambda: now)
 
     def boom(req, timeout):
         raise urllib.error.HTTPError(
@@ -980,6 +982,7 @@ def test_reporter_429_http_date_retry_after(monkeypatch):
 
 
 def test_reporter_429_is_retry_with_cooldown(monkeypatch):
+    monkeypatch.setattr(mod.time, "time", lambda: 0.0)
     import urllib.error
 
     def boom(req, timeout):
@@ -1041,6 +1044,7 @@ def test_reporter_3xx_is_dropped(monkeypatch):
 
 
 def test_reporter_5xx_is_retry(monkeypatch):
+    monkeypatch.setattr(mod.time, "time", lambda: 0.0)
     # Server-side errors are transient -> RETRY with backoff.
     import urllib.error
 
@@ -1058,6 +1062,7 @@ def test_reporter_5xx_is_retry(monkeypatch):
 
 
 def test_reporter_network_error_is_retry(monkeypatch):
+    monkeypatch.setattr(mod.time, "time", lambda: 0.0)
     import urllib.error
 
     def boom(req, timeout):

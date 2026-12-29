@@ -667,13 +667,15 @@ class Reporter:
             # echo the credential or submitted request, so never read or log it.
             e.close()
             if e.code == 429:
+                completed = time.time()
                 self._note_failure(
-                    now, _parse_retry_after(e.headers.get("Retry-After"), now)
+                    completed,
+                    _parse_retry_after(e.headers.get("Retry-After"), completed),
                 )
                 return self.RETRY, "HTTP 429"
             if 500 <= e.code < 600:
                 # Server-side error: transient -> retry with backoff.
-                self._note_failure(now, None)
+                self._note_failure(time.time(), None)
                 return self.RETRY, f"HTTP {e.code}"
             # Anything else (permanent 4xx, or a 3xx redirect that _NoRedirect
             # refused before the Key header could be re-sent -- F1): retrying
@@ -682,7 +684,7 @@ class Reporter:
             # never stall the whole queue. Only 429 and 5xx are retryable.
             return self.DROP, f"HTTP {e.code} (permanent, dropped)"
         except (urllib.error.URLError, OSError):
-            self._note_failure(now, None)
+            self._note_failure(time.time(), None)
             return self.RETRY, "network: request failed"
 
 

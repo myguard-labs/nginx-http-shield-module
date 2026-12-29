@@ -576,6 +576,7 @@ def test_success_response_body_is_not_read(monkeypatch):
 
 
 def test_error_response_body_is_not_read_and_retry_policy_holds(monkeypatch):
+    monkeypatch.setattr(mod.time, "time", lambda: 0.0)
     for code, expected in (
         (302, mod.Reporter.DROP),
         (429, mod.Reporter.RETRY),
@@ -594,6 +595,52 @@ def test_error_response_body_is_not_read_and_retry_policy_holds(monkeypatch):
         assert detail.startswith(f"HTTP {code}")
         if code == 429:
             assert reporter.in_cooldown(0) == 30
+
+
+@pytest.mark.parametrize(
+    ("failure", "header", "streak", "delay"),
+    [
+        (429, "30", 0, 30),
+        (429, "Wed, 21 Oct 2015 07:29:00 GMT", 0, 40),
+        (503, None, 0, 5),
+        ("timeout", None, 0, 5),
+        (503, None, 20, 300),
+    ],
+    ids=["delta", "http-date", "server", "timeout", "backoff-cap"],
+)
+def test_reporter_cooldown_starts_at_failure_completion(
+    monkeypatch, failure, header, streak, delay
+):
+    start = datetime(2015, 10, 21, 7, 28, tzinfo=UTC).timestamp()
+    clock = [start]
+    monkeypatch.setattr(mod.time, "time", lambda: clock[0])
+
+    def fail(request, timeout):
+        clock[0] += 20
+        if failure == "timeout":
+            raise TimeoutError("timeout")
+        headers = {"Retry-After": header} if header else {}
+        raise urllib.error.HTTPError(
+            mod.API_URL, failure, "error", headers, UnreadableBody()
+        )
+
+    monkeypatch.setattr(mod._OPENER, "open", fail)
+    reporter = mod.Reporter(api_key="key", timeout=30, dry_run=False)
+    reporter._fail_streak = streak
+    outcome, _ = reporter.report("8.8.8.8", [21], "comment", "", now=start)
+    assert outcome == mod.Reporter.RETRY
+    assert reporter.in_cooldown(clock[0]) == delay
+    assert reporter.in_cooldown(clock[0] + delay) == 0
+
+
+def test_reporter_immediate_success_clears_failure_state(monkeypatch):
+    monkeypatch.setattr(mod._OPENER, "open", lambda request, timeout: Response())
+    reporter = mod.Reporter(api_key="key", timeout=1, dry_run=False)
+    reporter._note_failure(100, None)
+    outcome, _ = reporter.report("8.8.8.8", [21], "comment", "", now=100)
+    assert outcome == mod.Reporter.OK
+    assert reporter.cooldown_until == 0
+    assert reporter._fail_streak == 0
 
 
 def test_network_error_detail_cannot_echo_credential(monkeypatch):
