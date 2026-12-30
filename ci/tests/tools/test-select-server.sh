@@ -23,6 +23,9 @@ BUILD=$root/.build/angie-4.5.6-debug" ] || fail "angie: $(cat "$work/env")"
 "$root/ci/tools/select-server.sh" NGINX_VERSION asan >"$work/out"
 grep -qx "BUILD=$root/.build/nginx-1.2.3-asan" "$work/out" || fail "the mode is not in the tree"
 
+NGINX_STABLE=1.1.1 "$root/ci/tools/select-server.sh" NGINX_STABLE debug >"$work/out"
+grep -qx "BUILD=$root/.build/nginx-1.1.1-debug" "$work/out" || fail "stable: $(cat "$work/out")"
+
 for bad in "NGINX_STABLE debug" "NGINX_VERSION_SHA256 debug" "PATH debug" "NGINX_VERSION fast"; do
     rc=0
     # shellcheck disable=SC2086  # two arguments

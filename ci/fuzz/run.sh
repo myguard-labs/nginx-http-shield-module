@@ -24,8 +24,8 @@ secs="${1:-0}"
 
 shopt -s nullglob
 targets=()
-for dir in corpus/*/; do
-    t="$(basename "$dir")"
+for src in fuzz_*.c; do
+    t="${src%.c}" dir="corpus/${src%.c}/"
     [ -x "$t" ] || {
         echo "$t is not built, run ci/fuzz/build.sh" >&2
         exit 2
@@ -36,6 +36,12 @@ for dir in corpus/*/; do
         exit 2
     }
     targets+=("$t")
+done
+for dir in corpus/*; do
+    { [ -d "$dir" ] && [ -f "${dir#corpus/}.c" ]; } || {
+        echo "$dir belongs to no target" >&2
+        exit 2
+    }
 done
 [ "${#targets[@]}" -gt 0 ] || {
     echo "no fuzz targets in $PWD" >&2

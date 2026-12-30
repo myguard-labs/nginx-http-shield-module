@@ -40,12 +40,18 @@ want() {
 
 want "no targets" 2
 mkdir -p corpus/fuzz_scan corpus/fuzz_b regressions
-touch corpus/fuzz_scan/01 regressions/old fuzz.dict
+touch fuzz_scan.c fuzz_b.c corpus/fuzz_scan/01 regressions/old fuzz.dict
 stub fuzz_scan
 want "a missing binary" 2
 stub fuzz_b
 want "a target without seeds" 2
 touch corpus/fuzz_b/01
+mv corpus/fuzz_b gone
+want "a target without a corpus" 2
+mv gone corpus/fuzz_b
+touch corpus/orphan
+want "a file directly in corpus/" 2
+rm corpus/orphan
 want "clean replay" 0
 [ "$(grep -c -- -runs=0 calls)" -eq 2 ] || fail "replay every target"
 grep -q '^fuzz_scan .*-dict=fuzz.dict .*corpus/fuzz_scan regressions$' calls ||
