@@ -71,7 +71,8 @@ expect "path with a space" true true
 
 [ "$(GITHUB_EVENT_NAME=workflow_dispatch "$root/ci/tools/ci-changes.sh" | tr '\n' ' ')" = "code=true source=true " ] ||
     {
-        echo "FAIL: a manual run must select everything" >&2; exit 1
+        echo "FAIL: a manual run must select everything" >&2
+        exit 1
     }
 
 for bad in no-such-base --quiet; do
@@ -84,6 +85,7 @@ done
 GITHUB_OUTPUT="$work/out" "$root/ci/tools/ci-changes.sh" HEAD >/dev/null
 [ "$(cat "$work/out")" = $'code=false\nsource=false' ] ||
     {
-        echo "FAIL: GITHUB_OUTPUT is wrong" >&2; exit 1
+        echo "FAIL: GITHUB_OUTPUT is wrong" >&2
+        exit 1
     }
 echo "ci-changes: ok"

@@ -12,7 +12,8 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 zip="${1:?usage: check-codeql-db.sh DATABASE}/src.zip"
 files="$(unzip -Z1 "$zip")" || {
-    echo "no source archive in $1" >&2; exit 2
+    echo "no source archive in $1" >&2
+    exit 2
 }
 
 rc=0

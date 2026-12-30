@@ -27,17 +27,20 @@ if [ "$#" -gt 0 ]; then
     tests=()
     for name in "$@"; do
         [ -f "$here/$name" ] || {
-            echo "no such test: $name" >&2; exit 2
+            echo "no such test: $name" >&2
+            exit 2
         }
         tests+=("$here/$name")
     done
 fi
 [ "${#tests[@]}" -gt 0 ] || {
-    echo "no tests found in $here" >&2; exit 2
+    echo "no tests found in $here" >&2
+    exit 2
 }
 
 out="$(mktemp -d)" || {
-    echo "cannot create a scratch directory" >&2; exit 2
+    echo "cannot create a scratch directory" >&2
+    exit 2
 }
 trap 'rm -rf "${out:?}"' EXIT
 

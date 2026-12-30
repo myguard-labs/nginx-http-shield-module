@@ -4,6 +4,7 @@
 """Positive, boundary and invalid protocol controls for the recording oracle."""
 
 import asyncio
+import contextlib
 import struct
 import tempfile
 import unittest
@@ -146,6 +147,57 @@ class Protocols(unittest.IsolatedAsyncioTestCase):
                 if not task.done():
                     task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+
+    async def test_shutdown_repeats_a_missed_signal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "view.jsonl"
+            path.write_bytes(b"{}\n")
+            for exits, error in (
+                ([TimeoutError, 0], None),
+                ([TimeoutError, 1], ValueError),
+            ):
+                proc = SimpleNamespace(
+                    pid=424244,
+                    returncode=None,
+                    send_signal=Mock(),
+                    wait=AsyncMock(side_effect=exits),
+                )
+                with self.assertRaises(error) if error else contextlib.nullcontext():
+                    await finish_after_route(proc, path)
+                self.assertEqual(proc.send_signal.call_count, 2)
+
+    async def test_shutdown_sends_nothing_to_a_server_that_just_left(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "view.jsonl"
+            path.write_bytes(b"{}\n")
+            proc = SimpleNamespace(pid=424246, returncode=None, send_signal=Mock())
+
+            async def wait():
+                if proc.returncode is None:
+                    proc.returncode = 0
+                    raise TimeoutError
+                return proc.returncode
+
+            proc.wait = wait
+            await finish_after_route(proc, path)
+            proc.send_signal.assert_called_once()
+
+    async def test_shutdown_gives_up_on_a_stuck_server(self):
+        async def stuck():
+            await asyncio.sleep(60)
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "view.jsonl"
+            path.write_bytes(b"{}\n")
+            proc = SimpleNamespace(
+                pid=424245, returncode=None, send_signal=Mock(), wait=stuck
+            )
+            timeout = asyncio.timeout
+            with (
+                patch("check.asyncio.timeout", side_effect=lambda _: timeout(0.05)),
+                self.assertRaises(TimeoutError),
+            ):
+                await finish_after_route(proc, path)
 
     async def test_route_wait_fails_on_exit_or_incomplete_deadline(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -11,7 +11,8 @@ set -euo pipefail
 
 text="${1:?usage: notify-discord.sh TEXT}"
 [ -n "${DISCORD_BOT_TOKEN:-}" ] || {
-    echo "no DISCORD_BOT_TOKEN, not sent"; exit 0
+    echo "no DISCORD_BOT_TOKEN, not sent"
+    exit 0
 }
 
 url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
