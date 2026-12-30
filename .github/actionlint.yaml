@@ -1,5 +1,5 @@
 self-hosted-runner:
-  # Custom labels for the myguard-labs builder02 self-hosted runner pool (incus LXC).
+  # Labels of the self-hosted runners in the variable POOL.
   labels:
     - builder02
     - lxc

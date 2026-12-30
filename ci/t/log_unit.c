@@ -232,7 +232,7 @@ int main(void)
 
     /* Healthy and non-ENOSPC sinks are attempted for each message. */
     for (i = 0; i < 2; i++) {
-        int error = i ? NGX_EIO : 0;
+        int error = i ? EIO : 0;
 
         reset(logs, files);
         write_error = error;

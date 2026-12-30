@@ -1,34 +1,22 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Thijs Eilander
 # SPDX-License-Identifier: BSD-2-Clause
-"""Exercise the actual workflow shell with recording child processes."""
+"""Run live-checks.sh, as prober.yml does, with recording child processes."""
 
 import json
 import os
-import re
 import subprocess
 import tempfile
-import textwrap
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = ROOT / ".github/workflows/build-test.yml"
+SCRIPT = ROOT / "ci/tools/live-checks.sh"
 
 
 class AllowlistEnvironmentTests(unittest.TestCase):
     def run_step(self, options, *, mode="asan", fail_live=False):
-        workflow = Path(os.environ.get("ALLOWLIST_WORKFLOW", WORKFLOW)).read_text()
-        match = re.search(
-            r"      - name: Check metric counters, slab pressure and concurrent snapshots\n"
-            r"(?P<step>.*?)(?=\n      - name:)",
-            workflow,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(match)
-        step = match.group("step")
-        self.assertIn("ASAN_OPTIONS: halt_on_error=1:abort_on_error=1", step)
-        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        script = Path(os.environ.get("ALLOWLIST_SCRIPT", SCRIPT)).read_text()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bindir = root / "bin"
@@ -49,21 +37,26 @@ class AllowlistEnvironmentTests(unittest.TestCase):
             build.mkdir(parents=True)
             binary = build / "nginx"
             binary.touch(mode=0o755)
+            tools = root / "ci/tools"
+            tools.mkdir(parents=True)
+            (tools / "live-checks.sh").write_text(script)
             record = root / "record"
             env = os.environ.copy()
             env.update(
                 PATH=f"{bindir}:{env['PATH']}",
                 RECORD=str(record),
-                MATRIX_FLAVOR="nginx",
-                MATRIX_MODE=mode,
-                VER="test",
                 ASAN_OPTIONS=options,
                 UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1",
             )
             if fail_live:
                 env["FAIL_LIVE"] = "1"
             result = subprocess.run(
-                ["/bin/bash", "-eo", "pipefail", "-c", script],
+                [
+                    "/bin/bash",
+                    str(tools / "live-checks.sh"),
+                    str(build.parent),
+                    "counters",
+                ],
                 cwd=root,
                 env=env,
                 capture_output=True,
@@ -78,7 +71,7 @@ class AllowlistEnvironmentTests(unittest.TestCase):
             "halt_on_error=1:abort_on_error=1",
             "detect_leaks=1:halt_on_error=1:abort_on_error=1",
         ):
-            for mode in ("asan", "release"):
+            for mode in ("asan", "debug"):
                 with self.subTest(options=options, mode=mode):
                     result, children = self.run_step(options, mode=mode)
                     self.assertEqual(result.returncode, 0, result.stderr)

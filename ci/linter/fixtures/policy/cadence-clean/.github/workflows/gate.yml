@@ -2,7 +2,6 @@
 name: gate
 on:
   workflow_call:
-  workflow_dispatch:
 jobs:
   check:
     runs-on: ubuntu-latest

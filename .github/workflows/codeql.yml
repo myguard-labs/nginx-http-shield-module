@@ -1,18 +1,18 @@
-# sync-sha: 1105f5f958f3b58191fdf64cb2cafd777bd198b91c4dceeef84a147fec6ab405
+# sync-sha: 23a19cd6bbfeb15c4a6e2dc2b99e19518c0aad395e1edbc203308abab45ad744
 name: CodeQL
+
+# The module's own sources only. For C, CodeQL analyses whatever the traced build
+# compiles and ignores `paths` filters, so the `module` build mode (`make modules`)
+# is what keeps alerts about nginx itself out. Only in CI Deep.
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 on:
-  schedule:
-    # Monthly, day 4 @ 04:47 UTC (staggered per repo like ci-deep).
-    - cron: "47 4 4 * *"
-  workflow_dispatch: {}
   workflow_call: {}
 
 concurrency:
-  group: codeql-${{ github.ref }}
+  group: codeql-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -25,13 +25,9 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      # Required by github/codeql-action/upload-sarif to publish results to the
-      # repo's Code Scanning tab (Security > Code scanning alerts); without it
-      # the analysis runs but the SARIF upload step fails with 403.
-      security-events: write # needed for github/codeql-action/upload-sarif (see comment above)
+      security-events: write # required to upload the SARIF results
     steps:
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
           submodules: true
@@ -41,8 +37,8 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y \
             build-essential curl libpcre2-dev zlib1g-dev
 
       - name: Initialize CodeQL
@@ -50,24 +46,9 @@ jobs:
         with:
           languages: c-cpp
           queries: security-extended
-          # No paths/paths-ignore here on purpose: for compiled languages CodeQL
-          # populates the database from whatever the traced build compiles, and
-          # those filters are silently ignored. Scope is instead enforced by the
-          # build itself -- `module` mode compiles only our .so, never the nginx
-          # core -- so upstream nginx sources never enter the database.
+          build-mode: manual
 
-      # CI-7: reuse the downloaded nginx tarball across runs.
-      - name: Restore build cache (ccache + source + build tree)
-        uses: $/.github/actions/build-cache
-        with:
-          mode: module
-          nginx-version: ${{ env.NGINX_VERSION }}
-
-      # NO_CACHE=1: CodeQL's tracer only sees a compile that actually invokes
-      # the compiler. ccache serves a hit without running cc, so a warm cache
-      # silently produces a database CodeQL can't populate -- "no source seen
-      # during build" -- while the build itself looks fine. Tracing needs a
-      # real compile every run; ccache and the CodeQL job are incompatible.
+      # NO_CACHE=1: the tracer sees nothing when ccache answers.
       - name: Build traced source (module only)
         run: NO_CACHE=1 bash ci/tools/ci-build.sh nginx "$NGINX_VERSION" module
 
@@ -75,3 +56,7 @@ jobs:
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           category: /language:c-cpp
+
+      # An empty database gives no alerts, which looks the same as clean code.
+      - name: The database holds the module's sources
+        run: ci/tools/check-codeql-db.sh "$RUNNER_TEMP/codeql_databases/cpp"

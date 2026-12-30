@@ -1,8 +1,7 @@
 # fixture: member-reruns-on-push
 
 Encodes the bypass `lint-ci-cadence` exists to catch: `gate.yml` is a perfectly
-well-formed `workflow_call` member of the `pull_request` entry point AND carries
-its own `push: branches: [main]` trigger.
+well-formed `workflow_call` member of `ci.yml` AND carries its own `push: branches: [main]` trigger.
 
 Both runs are green in real life, which is why nothing else notices. The second
 one tests a merge commit identical to the PR head that already passed, and the

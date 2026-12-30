@@ -28,7 +28,7 @@
 # It is file-scope rather than per-case because a directive attached to one
 # command does not cover a multi-line `bash -c '...'` argument consistently
 # across shellcheck versions: 0.10 (local) accepted a single directive above
-# the case, 0.9 (what build-test.yml installs on ubuntu-latest) still flagged
+# the case, 0.9 (what CI installs on ubuntu-latest) still flagged
 # lines inside the quoted body. A per-case directive therefore passes locally
 # and fails in CI -- see lessons.md, the shellcheck severity/version entry.
 
@@ -111,6 +111,16 @@ policy_() { # policy_ <expected-exit> <fixture> <subcommand>
         python3 ci/linter/workflow_policy.py "$cmd"
 }
 
+# policy_count_ <findings> <fixture> <subcommand>: exit 1 with exactly that many, so
+# a check that lost one of two shapes is not green because of the other.
+policy_count_() {
+    # shellcheck disable=SC2016  # expanded by the inner bash
+    case_ 0 "policy $3: $2 has $1 findings" \
+        env "WORKFLOW_POLICY_ROOT=ci/linter/fixtures/policy/$2" bash -c '
+            out="$(python3 ci/linter/workflow_policy.py "$2" 2>&1)"
+            [ "$?" -eq 1 ] && grep -q "$1 finding" <<<"$out"' _ "$1" "$3"
+}
+
 # THE control that makes the rest mean anything: a fixture tree that is simply
 # a valid workflow must be GREEN on both. Without it, a red on any bypass
 # fixture could be the fixture shape rather than the bypass.
@@ -123,9 +133,12 @@ policy_ 0 cadence-clean cadence
 
 # A workflow_call member that ALSO fires on `push: main`, and one that declares
 # a second `pull_request` entry point. Both are green in real CI, which is why
-# only a structural check finds them. Six of shield's seven members carried the
-# first shape until 2026-08-04.
+# only a structural check finds them. test_ci_policy.py has the other triggers.
 policy_ 1 member-reruns-on-push cadence
+
+# A manual run passes numbers as text, and the called workflow then never starts.
+policy_count_ 2 inputs-number-as-text inputs
+policy_ 0 inputs-number-ok inputs
 
 # A `.yaml` workflow was invisible to every check: undocumented gate.
 policy_ 1 bypass-yaml-extension docs

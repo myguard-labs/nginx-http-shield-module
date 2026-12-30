@@ -8,13 +8,13 @@ style, and include the regression control with every behavior change.
 1. Build the pinned debug target with `ci/tools/ci-build.sh`.
 2. Run affected native, Python, Test::Nginx, fuzz, sanitizer, or policy tests.
 3. Run `ci/linter/run-all.sh`; do not suppress or weaken a failing control.
-4. Update the README when behavior, directives, defaults, or CI changes.
+4. Update the README when behavior, directives, or defaults change, and
+   `.github/CI.md` when CI changes.
 
-CI has one pull-request entry point, `.github/workflows/ci.yml`. Its reusable
-members cover lint, Linux builds and runtime tests, fuzzing, sanitizers,
-Valgrind, static scanners, CodeQL, and both Windows toolchains. Expensive deep
-campaigns remain scheduled or manually dispatched. Pull-request-reachable jobs
-use hosted runners; scheduled maintenance may use the owned pool.
+A pull request runs quick checks of what it touches (`.github/workflows/ci.yml`).
+Other servers, soaks, Valgrind, timed fuzzing, CodeQL, coverage and Windows run
+monthly in CI Deep, or by hand on a branch. Jobs that a pull request can reach use
+hosted runners. [.github/CI.md](.github/CI.md) has the details.
 
 Native fixes need normal, boundary, malformed/error, negative, and compatibility
 controls where applicable. A security or correctness regression test must be

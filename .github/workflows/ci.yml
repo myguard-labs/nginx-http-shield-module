@@ -1,11 +1,15 @@
-# sync-sha: 5cee502441c12592ac88fc1fc85eae3d17df8a7817af9febf9d776607a7ded01
-# Single entry point for the PR CI suite. This is the ONLY workflow with a
-# `pull_request:` trigger — the member workflows are reachable on a PR solely
-# as `workflow_call:` jobs from here, so each runs exactly once. Adding a
-# `pull_request:` to a member would resurrect the double-run; add the job here
-# instead.
-
+# sync-sha: 190893028e36271e9af2291b21599a7df05ec7cdc4e9d4b6d3e11af2ef3265c7
 name: CI
+
+# The only workflow that a pull request starts: quick checks of what the change
+# touches, on nginx mainline. Every other server, soak, Valgrind, CodeQL, timed
+# fuzzing, coverage and Windows run in CI Deep (monthly and by hand).
+#
+# `code` is false for a documentation change, `source` also for a change that
+# cannot affect the module or its tests (ci/tools/ci-changes.sh). `gate` is the one
+# check to require in branch protection: it is red when a selected job did not pass.
+#
+# No push trigger: the merge commit is the tree that was tested here.
 
 on:
   pull_request:
@@ -13,6 +17,8 @@ on:
   workflow_dispatch: {}
 
 concurrency:
+  # A called workflow has the same github.workflow. Its group needs another
+  # prefix, or it would cancel this run.
   group: orchestrator-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
@@ -20,57 +26,77 @@ permissions:
   contents: read
 
 jobs:
-  build-test:
-    name: Build&Test
-    uses: $/.github/workflows/build-test.yml
-    permissions:
-      contents: read
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+      source: ${{ steps.changes.outputs.source }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the merge commit and its base
+      - id: changes
+        run: ci/tools/ci-changes.sh
 
   lint:
     name: Lint
     uses: $/.github/workflows/lint.yml
-    permissions:
-      contents: read
 
-  fuzzing:
-    name: Fuzzing
-    uses: $/.github/workflows/fuzzing.yml
-    permissions:
-      contents: read
+  build-test:
+    name: Build&Test
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
+    uses: $/.github/workflows/build-test.yml
 
-  valgrind:
-    name: Valgrind
-    uses: $/.github/workflows/valgrind.yml
-    permissions:
-      contents: read
-
-  asan-soak:
-    name: ASan soak
-    uses: $/.github/workflows/asan.yml
-    permissions:
-      contents: read
+  prober:
+    name: Prober
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
+    uses: $/.github/workflows/prober.yml
 
   security-scanners:
     name: Security scanners
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     uses: $/.github/workflows/security-scanners.yml
-    permissions:
-      contents: read
 
-  # codeql.yml groups on `codeql-${{ github.ref }}`, with no github.workflow
-  # component, and a called workflow inherits the caller's github.ref. That used
-  # to make the called copy cancel its standalone `pull_request:` twin; with the
-  # member trigger removed there is only one copy on a PR and nothing to cancel.
-  # Restoring a `pull_request:` on codeql.yml would bring the cancellation back.
-  codeql:
-    name: CodeQL
-    uses: $/.github/workflows/codeql.yml
-    permissions:
-      contents: read
-      security-events: write  # CodeQL uploads its SARIF to code scanning
-      actions: read  # the CodeQL action reads run metadata to attribute results
+  asan:
+    name: A/UBSan
+    needs: changes
+    if: ${{ needs.changes.outputs.source == 'true' }}
+    uses: $/.github/workflows/asan.yml
 
-  windows:
-    name: Windows
-    uses: $/.github/workflows/windows-build.yml
-    permissions:
-      contents: read
+  prober-asan:
+    name: Prober
+    needs: changes
+    if: ${{ needs.changes.outputs.source == 'true' }}
+    uses: $/.github/workflows/prober.yml
+    with:
+      mode: asan
+
+  fuzz-replay:
+    name: Fuzz replay
+    needs: changes
+    if: ${{ needs.changes.outputs.source == 'true' }}
+    uses: $/.github/workflows/fuzzing.yml
+
+  gate:
+    name: gate
+    needs: [changes, lint, build-test, prober, security-scanners, asan, prober-asan, fuzz-replay]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Every selected job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: >-
+          printf '%s' "$NEEDS" | ci/tools/ci-gate.py
+          build-test=code prober=code security-scanners=code
+          asan=source prober-asan=source fuzz-replay=source

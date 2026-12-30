@@ -9,7 +9,7 @@
 #               accounting in ci/tools/semgrep-first-party.py; that broader
 #               repository scan stays remote because it is not a cheap
 #               staged-file hook.
-# plus cppcheck, which CI does not run and which is cheap enough locally.
+# plus cppcheck.
 #
 # If a threshold moves in that workflow, move it here in the SAME commit --
 # otherwise local-green stops predicting remote-green, which is the only
@@ -56,6 +56,19 @@ cppcheck --quiet --error-exitcode=1 \
     --suppress=unusedFunction --suppress=unknownMacro \
     --suppress=normalCheckLevelMaxBranches \
     "${FILES[@]}" || rc=1
+# With a -D cppcheck only looks at the configuration that has it, so this is a
+# second run: the module as nginx compiles it, with its headers found.
+SOURCES=()
+for f in "${FILES[@]}"; do
+    case "$f" in *.c) SOURCES+=("$f") ;; esac
+done
+if [ "${#SOURCES[@]}" -gt 0 ]; then
+    cppcheck --quiet --error-exitcode=1 \
+        --enable=warning,performance,portability \
+        --suppress=missingIncludeSystem --suppress=unusedFunction \
+        --suppress=normalCheckLevelMaxBranches \
+        '-DNGINX_VER="nginx/test"' -I src "${SOURCES[@]}" || rc=1
+fi
 
 if [ -n "${LINT_SKIP_SEMGREP:-}" ]; then
     warn "semgrep SKIPPED via LINT_SKIP_SEMGREP -- CI still gates on it"

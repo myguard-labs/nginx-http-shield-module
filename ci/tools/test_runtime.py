@@ -37,14 +37,8 @@ Usage:
         --module .build/nginx-<v>/objs/ngx_http_shield_module.so \\
         [--port 19520] [-k PATTERN] [-v]
 
---port is the BASE of a 64-wide band this run owns end to end. shield's
-existing bands are 19200 (build-test Test::Nginx), 19260 (build-test ASan),
-19320 (build-test coverage), 19400 (ci-deep), 19460 (SOAK_PORT, asan.yml) --
-all already load-bearing and none reusable. This driver takes a NEW disjoint
-band, base 19520, width 64 (19520-19583), so a job that starts it alongside
-any existing job cannot collide on a port even if both run on the same
-runner. ci/linter/lint-ci-ports.sh (if extended to cover this driver) should
-treat 19520 the same way it treats the others.
+--port is the BASE of a 64-wide band this run owns end to end. In CI it is the
+TEST_BASE_PORT of the job; ci/linter/lint-ci-ports.sh keeps those apart.
 
 SEEN RED (2026-08-04, mutation applied to src/ngx_http_shield_module.c and the
 module rebuilt):

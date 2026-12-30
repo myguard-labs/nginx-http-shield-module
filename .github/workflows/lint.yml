@@ -1,8 +1,13 @@
-# sync-sha: 3155cc510b42aa07e757bdea7f91e5f3770e18a903944db5d6a7f1395ee68ee9
+# sync-sha: 70cfe27218817d0fd23dfdde5b5b329148c6979290cf559e65c7679ee2379ede
 name: Lint
 
+# Every checker in ci/linter/, the controls that prove they can fail, and the tests
+# that need no server. Always runs on a pull request.
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 on:
-  workflow_dispatch: {}
   workflow_call: {}
 
 concurrency:
@@ -15,28 +20,36 @@ permissions:
 jobs:
   lint:
     name: ci/linter
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest # hosted: pull requests reach this job
     timeout-minutes: 15
     steps:
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
           submodules: true
+          fetch-depth: 2 # the merge commit and its base
+
+      # Two commits, because a clean checkout has no difference with itself.
+      - name: No conflict markers or whitespace errors
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff --check HEAD^1 HEAD -- . \
+            ':!ci/ast-grep/rules/vendor' ':!ci/fuzz/corpus' ':!ci/t'
 
       - name: Install linters
-        run: bash ci/linter/install-linters.sh
+        run: |
+          bash ci/linter/install-linters.sh
+          sudo apt-get install -y --no-install-recommends \
+            prometheus python3-pytest python3-pytest-cov
 
-      - name: Verify CI sync stamps are current
-        # Each stamped .github/ file carries a `# sync-sha:` of its own content,
-        # so a `--list` diff against nginx-skeleton-module names exactly which
-        # copies have drifted. The stamps are only worth reading if they cannot
-        # go stale, hence this gate: edit a workflow without running
-        # ci/tools/sync-stamp.sh and the PR goes red here.
-        run: bash ci/tools/sync-stamp.sh --check
-
-      - name: Run ci/linter/ gate
+      - name: Run linters
         run: bash ci/linter/run-all.sh
 
-      - name: Run ci/linter/ selftest
+      - name: Every linter can fail
         run: bash ci/linter/selftest.sh
+
+      - name: Test the CI tooling
+        run: bash ci/tests/tools/run.sh
+
+      - name: Tests that need no server
+        run: ci/tests/run-host.sh

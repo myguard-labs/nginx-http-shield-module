@@ -49,7 +49,7 @@
  *
  * Regression replay -- negative control, observed 2026-08-04.
  * `./fuzz_scan -runs=0 regressions` is the fast deterministic gate that runs
- * before the time-boxed fresh run in fuzzing.yml. A gate is only worth its
+ * on every pull request (ci/fuzz/run.sh). A gate is only worth its
  * runtime if a reintroduced past bug actually turns it red, so that was
  * measured rather than assumed:
  *
@@ -286,7 +286,7 @@ shield_scan_ac_init(void)
     shield_fuzz_pool = ngx_create_pool(NGX_DEFAULT_POOL_SIZE,
                                        &shield_fuzz_log);
     if (shield_fuzz_pool == NULL) {
-        fprintf(stderr, "SHIELD FUZZ: ngx_create_pool failed\n");
+        (void) fprintf(stderr, "SHIELD FUZZ: ngx_create_pool failed\n");
         abort();
     }
 
@@ -298,7 +298,7 @@ shield_scan_ac_init(void)
                                  NGX_HTTP_SHIELD_MATCH_DECODED)
         != NGX_OK)
     {
-        fprintf(stderr, "SHIELD FUZZ: ac_build(decoded) failed\n");
+        (void) fprintf(stderr, "SHIELD FUZZ: ac_build(decoded) failed\n");
         abort();
     }
 
@@ -307,7 +307,7 @@ shield_scan_ac_init(void)
                                  NGX_HTTP_SHIELD_MATCH_RAW)
         != NGX_OK)
     {
-        fprintf(stderr, "SHIELD FUZZ: ac_build(raw) failed\n");
+        (void) fprintf(stderr, "SHIELD FUZZ: ac_build(raw) failed\n");
         abort();
     }
 }
@@ -433,7 +433,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         int naive = shield_scan(buf, size, skip, form_offset);
         int ac = shield_scan_ac(buf, size, skip, form_offset);
         if (naive != ac) {
-            fprintf(stderr,
+            (void) fprintf(stderr,
                     "SHIELD DIFFERENTIAL: naive=%d ac=%d len=%zu skip=%#llx\n",
                     naive, ac, size, (unsigned long long) skip);
             abort();

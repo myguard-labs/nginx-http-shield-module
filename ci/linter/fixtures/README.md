@@ -3,8 +3,8 @@
 **Nothing here is a workflow this repo runs. Do not "fix" these files.**
 
 Every file under `policy/` is deliberately wrong in one specific way. They are
-the negative controls for `ci/linter/workflow_policy.py`'s `ports` and `docs`
-subcommands, driven by `ci/linter/selftest.sh`, which points a check at one of
+the negative controls for `ci/linter/workflow_policy.py`'s subcommands
+, driven by `ci/linter/selftest.sh`, which points a check at one of
 these trees with `WORKFLOW_POLICY_ROOT=<dir>` and asserts the exit status.
 
 This repo carries no `runners`-subcommand fixture: unlike the skeleton this
@@ -22,6 +22,8 @@ encodes a bypass that valid YAML used to walk straight through:
 | `clean/` | a plain, correct workflow — `ports` and `docs` both green |
 | `bypass-yaml-extension/` | `.yaml`, invisible while `workflows()` globbed `*.yml` -- `docs` |
 | `bypass-commented-job-key/` | `runtime:  # comment`, which emptied the job list -- `ports` |
+| `member-reruns-on-push/`, `cadence-clean/` | a called workflow with a trigger of its own, and none -- `cadence` |
+| `inputs-number-as-text/`, `inputs-number-ok/` | a number of a manual run without and with `fromJSON()` -- `inputs` |
 | `verify-after-bind/` | the band verifier runs after the first binder, not before -- `ports` |
 
 ## Why a scanner will flag these, and why that is correct

@@ -18,6 +18,7 @@ ci/fuzz/fuzz_xff
 ci/fuzz/fuzz_gzip
 ci/fuzz/crash-*
 ci/fuzz/corpus-min/
+ci/fuzz/work/
 ci/fuzz/leak-*
 ci/fuzz/oom-*
 ci/fuzz/timeout-*
@@ -43,6 +44,9 @@ __pycache__/
 *.so
 *~
 .DS_Store
+
+# Compile commands for clang-tidy and -fanalyzer (ci/tools/record-build.sh)
+compile_commands.json
 
 # Coverage artifacts (pytest-cov / gcov)
 .coverage

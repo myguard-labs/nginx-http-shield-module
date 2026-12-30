@@ -267,23 +267,13 @@
       "expected": "v6.0.0"
     },
     {
-      "path": ".github/workflows/build-test.yml",
+      "path": "ci/tools/install-test-nginx.sh",
       "pattern": "Test-Nginx-([0-9.]+)\\.tar\\.gz",
       "expected": "0.32"
     },
     {
-      "path": ".github/workflows/build-test.yml",
+      "path": "ci/tools/install-test-nginx.sh",
       "pattern": "TEST_NGINX_SHA256=\"([0-9a-f]{64})\"",
-      "expected": "8b47ac9d3489ab2289cb2d8bbdbf059878b8fef222b6fe74ad6148e1a280a6dc"
-    },
-    {
-      "path": ".github/workflows/ci-deep.yml",
-      "pattern": "TEST_NGINX_VERSION: \"([0-9.]+)\"",
-      "expected": "0.32"
-    },
-    {
-      "path": ".github/workflows/ci-deep.yml",
-      "pattern": "TEST_NGINX_SHA256: \"([0-9a-f]{64})\"",
       "expected": "8b47ac9d3489ab2289cb2d8bbdbf059878b8fef222b6fe74ad6148e1a280a6dc"
     }
   ]

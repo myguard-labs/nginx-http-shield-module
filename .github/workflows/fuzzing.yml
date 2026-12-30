@@ -1,29 +1,19 @@
-# sync-sha: fe7b35f305c74d3dfe483b9098d33a108f925626e2f4797ce2d56b39ff4fb26f
+# sync-sha: 43c2f7f7be54497a5ae44b4fcd1e3af6802ab55614efd3edb52ced884aa71a2e
 name: Fuzzing
 
-# Fast fuzz regression gate on every PR — 120s on the scan core (normalize +
-# substring match over the real signature tables, with nginx's real
-# ngx_unescape_uri() decoder linked in) plus 60s on the X-Forwarded-For token
-# parse that selects the ban key and 60s on the bounded gzip decoder. Long fuzz discovery (hours) lives in
-# ci-deep.yml (monthly cron + workflow_dispatch).
-#
-# PR member, called from ci.yml (the single `pull_request:` entry point) --
-# no `push:` trigger here. The repo gates on the PR only: the merge commit is
-# identical to the tested PR head, so a post-merge re-run buys nothing and
-# `workflow_call` does NOT suppress a standalone `push` trigger (the two even
-# use different concurrency keys, so cancellation does not save it either).
-# Same reasoning as asan.yml's header.
-#
-# Action pins (keep in sync with build-test.yml):
-# actions/checkout@v5.1.0        -> fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-# actions/upload-artifact@v5.0.0 -> 330a01c490aca151604b8cf639adc76d48f6c5d4
+# CI calls this for source changes: replay the known crashes and the corpus.
+# CI Deep also fuzzes every target for hours (`fuzz_seconds`).
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 on:
-  workflow_dispatch: {}
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      fuzz_seconds:
+        description: 0 only replays; at most 14400 fits in the time limit
+        type: number
+        default: 0
 
 concurrency:
   group: fuzzing-${{ github.workflow }}-${{ github.ref }}
@@ -33,13 +23,12 @@ permissions:
   contents: read
 
 jobs:
-  fuzz-regression:
-    name: Fuzz regression (120s scan + 60s xff + 60s gzip)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  fuzz:
+    name: ${{ inputs.fuzz_seconds > 0 && 'Fuzz' || 'Replay' }}
+    runs-on: ubuntu-latest # hosted: pull requests reach this job
+    timeout-minutes: 330
     steps:
-      - name: Checkout module
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
           submodules: true
@@ -47,85 +36,47 @@ jobs:
       - name: Load version pins
         run: bash .github/scripts/load-versions.sh
 
-      - name: Install build deps
+      - name: Install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y \
             build-essential clang curl libpcre2-dev zlib1g-dev
 
-      - name: Fetch + configure nginx source (fuzz build needs headers)
-        run: bash ci/tools/ci-build.sh nginx "$NGINX_VERSION"
+      - name: Restore build caches
+        uses: ./.github/actions/build-cache # zizmor: ignore[self-repository] -- actionlint rejects $/ here
+        with:
+          mode: debug
+          nginx-version: ${{ env.NGINX_VERSION }}
 
-      - name: Build fuzz target
-        run: CC=clang bash ci/fuzz/build.sh
-
-      - name: Run fuzz_scan 120s
+      # The targets need a configured nginx tree for its headers.
+      - name: Build
         run: |
-          set -euo pipefail
-          cd ci/fuzz
-          echo "=== regression replay (-runs=0 over committed regressions) ==="
-          set +e
-          ./fuzz_scan -runs=0 regressions
-          rrc=$?
-          set -e
-          [ $rrc -eq 0 ] || { echo "❌ regression replay crash (exit $rrc)"; exit 1; }
-          echo "✓ regression replay: no crashes"
-          echo "=== fuzz_scan (120s) ==="
-          set +e
-          ./fuzz_scan \
-            -max_total_time=120 \
-            -dict=fuzz.dict \
-            -print_final_stats=1 \
-            -artifact_prefix="crash-fuzz_scan-" \
-            corpus/fuzz_scan regressions
-          rc=$?
-          set -e
-          [ $rc -eq 0 ] || { echo "❌ fuzz_scan crash (exit $rc)"; exit 1; }
-          echo "✓ fuzz_scan: no crashes in 120s"
+          bash ci/tools/ci-build.sh nginx "$NGINX_VERSION"
+          CC=clang bash ci/fuzz/build.sh
 
-      # Separate step so a red gate names WHICH surface broke. fuzz_xff runs at
-      # ~440k exec/s against a parse with no allocation, so 60s here buys far
-      # more coverage of its (much smaller) input space than 120s does for the
-      # scan core.
-      - name: Run fuzz_xff 60s
+      - name: Replay and fuzz
+        timeout-minutes: ${{ inputs.fuzz_seconds > 0 && 300 || 10 }}
+        env:
+          FUZZ_SECONDS: ${{ inputs.fuzz_seconds }}
         run: |
-          set -euo pipefail
-          cd ci/fuzz
-          echo "=== regression replay (-runs=0 over the seed corpus) ==="
-          set +e
-          ./fuzz_xff -runs=0 corpus/fuzz_xff
-          rrc=$?
-          set -e
-          [ $rrc -eq 0 ] || { echo "❌ xff replay crash (exit $rrc)"; exit 1; }
-          echo "✓ xff replay: no crashes"
-          echo "=== fuzz_xff (60s) ==="
-          set +e
-          ./fuzz_xff \
-            -max_total_time=60 \
-            -print_final_stats=1 \
-            -artifact_prefix="crash-fuzz_xff-" \
-            corpus/fuzz_xff
-          rc=$?
-          set -e
-          [ $rc -eq 0 ] || { echo "❌ fuzz_xff crash (exit $rc)"; exit 1; }
-          echo "✓ fuzz_xff: no crashes in 60s"
+          # More does not fit in the time limit of this step.
+          [ "$FUZZ_SECONDS" -le 14400 ]
+          ci/fuzz/run.sh "$FUZZ_SECONDS"
 
-      - name: Run fuzz_gzip 60s
-        run: |
-          set -euo pipefail
-          cd ci/fuzz
-          ./fuzz_gzip -runs=0 corpus/fuzz_gzip
-          ./fuzz_gzip \
-            -max_total_time=60 \
-            -print_final_stats=1 \
-            -artifact_prefix="crash-fuzz_gzip-" \
-            corpus/fuzz_gzip
-          echo "✓ fuzz_gzip: no crashes in 60s"
-
-      - name: Upload crash artifacts
+      # The input that crashed is the only way to reproduce it.
+      - name: Upload crashes
         if: failure()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: fuzz-fast-crashes
-          path: ${{ github.workspace }}/ci/fuzz/crash-*
-          retention-days: 14
+          name: fuzz-crashes
+          path: ci/fuzz/crash-*
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload the minimized corpus
+        if: ${{ inputs.fuzz_seconds > 0 }}
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: fuzz-corpus
+          path: ci/fuzz/corpus-min
+          retention-days: 30

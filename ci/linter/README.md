@@ -10,7 +10,8 @@ Important entry points:
 - `install-linters.sh` — install or check pinned/local tools;
 - `lint-c.sh` and `lint-nginx.sh` — C security and nginx-style checks;
 - `lint-directives.sh` — source-to-README directive parity;
-- `lint-ci-*.sh` — workflow cadence, runner trust, port, and docs policy;
+- `lint-ci-*.sh` — workflow triggers, required jobs, runner trust, ports, manual
+  inputs, and docs policy;
 - language checkers — ShellCheck/shfmt, Ruff, Perl::Critic, YAML/actionlint/zizmor,
   codespell, and generated-asset drift.
 
@@ -27,6 +28,6 @@ Exit 0 means all selected checks ran cleanly, 1 means findings, and 2 means the
 gate could not run (for example, a missing tool or an empty selector). A missing
 tool is never treated as a clean scan. `clang-tidy` and GCC `-fanalyzer` use the
 real compilation database in remote security-scanner CI; `.clang-tidy` is the
-single tracked check profile. Local and remote Semgrep are pinned to 1.184.0 and
-use bounded single-job execution with metrics disabled where the gate invokes
+single tracked check profile. Local and remote Semgrep are pinned to one version
+(`ci/tests/test_semgrep_pin.py`) and use bounded single-job execution with metrics disabled where the gate invokes
 Semgrep directly.

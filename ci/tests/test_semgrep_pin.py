@@ -7,7 +7,6 @@ from pathlib import Path
 root = Path(__file__).parents[2]
 files = [
     root / ".github/workflows/security-scanners.yml",
-    root / ".github/workflows/ci-deep.yml",
     root / "ci/linter/install-linters.sh",
     root / "ci/linter/lint-c.sh",
 ]

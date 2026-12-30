@@ -10,11 +10,9 @@
 # `ports`); this wrapper exists so run-all.sh picks the check up by glob and
 # LINT_ONLY=ci-ports selects it.
 #
-# The failure it prevents does not look like a port bug. build-test.yml and
-# asan.yml pin the SAME self-hosted runner and have DISJOINT concurrency groups,
-# so nothing serialises them: two jobs run ci/tools/test_runtime.py at once, on
-# the same default port, and the second one's listener collides with the first
-# one's server. What CI reports is an "Address already in use" in one job and a
+# The failure it prevents does not look like a port bug. Two jobs on one host with
+# the same or overlapping bands run at once, and the second one's listener
+# collides with the first one's server. What CI reports is an "Address already in use" in one job and a
 # missing-response assertion in the other -- two unrelated-looking reds, one
 # cause, and a rerun usually hides it.
 #

@@ -1,24 +1,24 @@
-# sync-sha: d0a8dead94bc3f1612eef1aa4b6485e8d752f167ee47256771a62060c361a8df
+# sync-sha: ee1a2fedc89ef1a6da2ec89a537e4d568d6259124406b01bdd7c79aa611217a7
 name: Security scanners
 
-# Static/security scanners gate on every PR/push — flawfinder (gate on >=4),
-# clang-tidy (cert-*, security.*), complete first-party Semgrep accounting,
-# online workflow auditing, and dependency advisories. Same job as the monthly
-# ci-deep.yml scanners run.
-#
-# Action pin (keep in sync with build-test.yml):
-# actions/checkout@v5.1.0        -> fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-# actions/upload-artifact@v5.0.0 -> 330a01c490aca151604b8cf639adc76d48f6c5d4
+# Static analysis of src/ and of the workflows. Every tool blocks. CI calls this for
+# code changes, CI Deep to apply newer rules to old code. CI Deep also compares the
+# pinned dependencies with the published advisories: that answer changes from day to
+# day without a change here, so it must not block a pull request.
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  # Pinned so a scanner release cannot silently change the gate.
+  # Pinned, so that a scanner release cannot change the gate. bump-tools.sh moves them.
   SEMGREP_VERSION: "1.185.0"
   ZIZMOR_VERSION: "1.32.0"
 
 on:
-  workflow_dispatch: {}
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      advisories:
+        description: Also look up the pinned dependencies in OSV
+        type: boolean
+        default: false
 
 concurrency:
   group: security-scanners-${{ github.workflow }}-${{ github.ref }}
@@ -27,104 +27,80 @@ concurrency:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash # with pipefail, so `tee` does not hide a finding
+
 jobs:
   scanners:
     name: Security scanners
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest # hosted: pull requests reach this job
     timeout-minutes: 20
     steps:
-      - name: Checkout module
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
           submodules: true
+
       - name: Load version pins
         run: bash .github/scripts/load-versions.sh
+
       - name: Install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            flawfinder clang-tidy bear python3 python3-pip pipx curl \
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y \
+            flawfinder clang-tidy bear python3 pipx curl \
             build-essential libpcre2-dev zlib1g-dev
-          # semgrep: isolate via pipx (PEP 668 blocks a bare pip3 install into
-          # the system Python on the Ubuntu 24.04 self-hosted runner).
-          if command -v pipx >/dev/null; then
-            pipx install --quiet "semgrep==${SEMGREP_VERSION}"
-            pipx install --quiet "zizmor==${ZIZMOR_VERSION}"
-            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          else
-            pip3 install --quiet --user --break-system-packages \
-              "semgrep==${SEMGREP_VERSION}" "zizmor==${ZIZMOR_VERSION}"
-            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          fi
-      - name: Restore module build cache
-        uses: ./.github/actions/build-cache # zizmor: ignore[self-repository] local action requires ./ syntax
+          pipx install --quiet "semgrep==${SEMGREP_VERSION}"
+          pipx install --quiet "zizmor==${ZIZMOR_VERSION}"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Restore build caches
+        uses: ./.github/actions/build-cache # zizmor: ignore[self-repository] -- actionlint rejects $/ here
         with:
           mode: module
           nginx-version: ${{ env.NGINX_VERSION }}
 
-      - name: Build module and capture real compile flags
-        run: |
-          set -euo pipefail
-          build="$GITHUB_WORKSPACE/.build/nginx-${NGINX_VERSION}-module"
-          if [ -d "$build/objs/addon" ]; then
-            find "$build/objs/addon" -type f -name '*.o' -delete
-          fi
-          rm -f "$build"/objs/*.so
-          bear --output compile_commands.json -- \
-            bash ci/tools/ci-build.sh nginx "$NGINX_VERSION" module
+      - name: Build the module and record its compile commands
+        run: ci/tools/record-build.sh
 
-      - name: Verify compilation database coverage
-        env:
-          WS: ${{ github.workspace }}
-        run: |
-          python3 - <<'PY'
-          import json, os, pathlib, sys
-          root = pathlib.Path(os.environ["WS"])
-          want = {p.resolve() for p in (root / "src").glob("*.c")}
-          db = json.loads((root / "compile_commands.json").read_text())
-          got = {pathlib.Path(e["file"]).resolve() for e in db}
-          missing = want - got
-          if not want or missing:
-              sys.exit("compile database missing: " + ", ".join(sorted(p.name for p in missing)))
-          print(f"compile database covers {len(want)} source files")
-          PY
-      - name: flawfinder (gate on >=4)
+      - name: flawfinder (4 and up)
         run: bash ci/tools/flawfinder-gate.sh
+
       - name: clang-tidy (cert-*, security.*)
         run: |
-          set -euo pipefail
           status=0
-          for src in "$GITHUB_WORKSPACE"/src/*.c; do
-            echo "--- clang-tidy: $(basename "$src") ---"
-            clang-tidy "$src" -p "$GITHUB_WORKSPACE" \
-              2>&1 | tee -a clang-tidy.log || status=1
+          for src in "$PWD"/src/*.c; do
+            clang-tidy "$src" -p "$PWD" 2>&1 | tee -a clang-tidy.log || status=1
           done
           exit "$status"
-      - name: gcc -fanalyzer (advisory)
-        continue-on-error: true
-        run: |
-          python3 ci/tests/test_fanalyzer_args.py -v
-          bash ci/tools/fanalyzer.sh "$GITHUB_WORKSPACE"
-      - name: Complete first-party Semgrep accounting
+
+      - name: gcc -fanalyzer
+        run: bash ci/tools/fanalyzer.sh "$PWD"
+
+      - name: semgrep, with an account of every tracked file
         run: python3 ci/tools/semgrep-first-party.py --output semgrep-first-party.json
-      - name: Online workflow security scan
+
+      # Online: it also asks GitHub whether a pinned action has an advisory.
+      - name: zizmor
         env:
           GH_TOKEN: ${{ github.token }}
         run: zizmor --persona=pedantic --no-progress .github/workflows
-      - name: Dependency advisory sweep (OSV)
-        # Live and fail-closed by design: new advisories block stale pins, and
-        # an OSV outage must not produce false clean evidence.
+
+      # Red when OSV is down, on purpose: no answer is not "no advisories".
+      - name: Advisories against the pinned dependencies (OSV)
+        if: ${{ !cancelled() && inputs.advisories }}
         run: python3 ci/tools/check-advisories.py --output advisory-receipt.json
+
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: security-reports
           path: |
-            ${{ github.workspace }}/flawfinder.log
-            ${{ github.workspace }}/clang-tidy.log
-            ${{ github.workspace }}/fanalyzer.log
-            ${{ github.workspace }}/semgrep-first-party.json
-            ${{ github.workspace }}/advisory-receipt.json
+            flawfinder.log
+            clang-tidy.log
+            fanalyzer.log
+            semgrep-first-party.json
+            advisory-receipt.json
           retention-days: 14
