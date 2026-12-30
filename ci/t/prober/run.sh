@@ -47,7 +47,7 @@ export PROBER_ROOT
 # (.build/<flavor>-<version>-<mode>/) -- point the harness at the right one
 # instead of letting it default to the unsuffixed (nonexistent) path.
 FLAVOR="${1:-nginx}"
-VERSION="${2:-1.31.8}"
+VERSION="${2:-1.31.11}"
 NGX_BUILD_MODE="${NGX_BUILD_MODE:-debug}"
 PROBER_BUILD="${PROBER_BUILD:-$PROBER_ROOT/.build/${FLAVOR}-${VERSION}-${NGX_BUILD_MODE}}"
 export PROBER_BUILD

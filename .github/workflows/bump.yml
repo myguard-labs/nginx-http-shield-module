@@ -1,12 +1,13 @@
-# sync-sha: a20a23631ddb5fc5ac929fc15f9c6f2a841ec8714d2c3cfe200c57b3ba7c754c
+# sync-sha: 060668e8b310b74f002bdacd20e228b692ae390e139d036581153dd1af16863a
 name: Bump versions
 
 # Weekly: move the pins for nginx, angie, the actions and the linters to the newest
 # release and open a pull request (ci/tools/bump-versions.sh, --dry-run to preview).
 # The ci/t/harness submodule is not touched: it is our own test harness.
 #
-# main only takes pull requests, and the default GITHUB_TOKEN cannot open one in
-# this organization. BUMP_PR_TOKEN, a classic token, does both the push and that.
+# The default token cannot create a pull request here, so BUMP_PR_TOKEN (a classic
+# PAT) does that and signs in to the API. ci/tools/open-bump-pr.sh makes the commit
+# through the API, so that GitHub signs it. Review and the normal checks gate the merge.
 
 on:
   schedule:
@@ -52,45 +53,7 @@ jobs:
           GH_TOKEN: ${{ secrets.BUMP_PR_TOKEN }}
         run: bash ci/tools/bump-versions.sh
 
-      - name: Open PR if anything changed
+      - name: Open a pull request
         env:
           GH_TOKEN: ${{ secrets.BUMP_PR_TOKEN }}
-          BUMP_PR_TOKEN: ${{ secrets.BUMP_PR_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "$(git status --porcelain)" ]; then
-            echo "nothing changed, skipping PR"
-            exit 0
-          fi
-          branch="bump/versions-$(date -u +%Y%m%d)"
-          git config user.name "myguard-bump-bot"
-          git config user.email "actions@users.noreply.github.com"
-          git checkout -b "$branch"
-          git add -A
-          git commit -m "chore: bump nginx/angie/action/linter pins
-
-          Automated weekly version check (ci/tools/bump-versions.sh)."
-          # GH_TOKEN is for gh only. The helper gives git its token without
-          # putting it in an argument or in .git/config.
-          git config credential.helper ''
-          askpass="$(mktemp)"
-          cat > "$askpass" <<'ASKPASS'
-          #!/bin/sh
-          case "$1" in
-            Username*) echo x-access-token ;;
-            *) printf '%s' "$BUMP_PR_TOKEN" ;;
-          esac
-          ASKPASS
-          chmod 700 "$askpass"
-          # Force: a second run on the same day has the same branch name.
-          GIT_ASKPASS="$askpass" git push --force-with-lease origin "$branch"
-          rm -f "$askpass"
-          if [ -n "$(gh pr list --head "$branch" --state open --json number -q '.[0].number')" ]; then
-            echo "PR for $branch already open, refreshed by the push"
-            exit 0
-          fi
-          gh pr create \
-            --title "chore: bump nginx/angie/action/linter pins ($(date -u +%Y-%m-%d))" \
-            --body "Automated weekly version check (ci/tools/bump-versions.sh). Before merge, independently verify each changed source archive against its upstream signature/key or upstream-published digest and record that evidence here. CI verifies the reviewed SHA on every build." \
-            --base main \
-            --head "$branch"
+        run: ci/tools/open-bump-pr.sh

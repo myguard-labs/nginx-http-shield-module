@@ -1,4 +1,4 @@
-# sync-sha: 82758daf553e18ea8224bb7e7fe50bcf82dad6541af9ecc6d28882754fcd95e6
+# sync-sha: 3708d0979b44f3b480b6fc1625d5095205c3d2fae7ce420351613315d370938a
 name: Windows build
 
 # The two supported Windows builds, each with a running server: static with MSVC,
@@ -153,7 +153,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up MSYS2
-        uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2.32.0
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
         with:
           msystem: MINGW64
           update: false
