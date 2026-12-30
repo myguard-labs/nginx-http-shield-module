@@ -1,4 +1,4 @@
-# sync-sha: ee1a2fedc89ef1a6da2ec89a537e4d568d6259124406b01bdd7c79aa611217a7
+# sync-sha: 075853a2acb3a41d752d94cd810f77a30cfc8139c1c27c47a92bc8f10acabe35
 name: Security scanners
 
 # Static analysis of src/ and of the workflows. Every tool blocks. CI calls this for
@@ -9,8 +9,8 @@ name: Security scanners
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   # Pinned, so that a scanner release cannot change the gate. bump-tools.sh moves them.
-  SEMGREP_VERSION: "1.185.0"
-  ZIZMOR_VERSION: "1.32.0"
+  SEMGREP_VERSION: "1.190.0"
+  ZIZMOR_VERSION: "1.34.0"
 
 on:
   workflow_call:
