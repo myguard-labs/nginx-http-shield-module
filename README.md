@@ -1221,15 +1221,15 @@ usefully, binds an **ephemeral port instead of Test::Nginx's fixed default of
 two checkouts, or a stray nginx left by a crashed run — collide and the second
 dies with `bind() to 127.0.0.1:1984 failed (98: Address already in use)` …
 `still could not bind()`. That reads like a module regression and is not one.
-Pass extra arguments straight through to `prove` (`… nginx 1.31.8 -v`), pin a
+Pass extra arguments straight through to `prove` (`… nginx 1.31.11 -v`), pin a
 port with `TEST_NGINX_PORT=9999`, and set `TEST_NGINX_SERVROOT` to run two
 suites concurrently.
 
 The equivalent by hand, if you want the variables in your own shell:
 
 ```sh
-export TEST_NGINX_BINARY="$PWD/.build/nginx-1.31.8-debug/objs/nginx"
-export TEST_NGINX_LOAD_MODULES="$PWD/.build/nginx-1.31.8-debug/objs/ngx_http_shield_module.so"
+export TEST_NGINX_BINARY="$PWD/.build/nginx-1.31.11-debug/objs/nginx"
+export TEST_NGINX_LOAD_MODULES="$PWD/.build/nginx-1.31.11-debug/objs/ngx_http_shield_module.so"
 export TEST_NGINX_TIMEOUT=20
 export TEST_NGINX_PORT=$((1984 + RANDOM % 20000))   # avoid the fixed-default clash
 prove ci/t/
@@ -1295,8 +1295,8 @@ Deliberately not fuzzed, with reasons:
 Soak under Valgrind locally:
 
 ```sh
-ci/tools/ci-build.sh nginx 1.31.8 debug
-USE_VALGRIND=1 ci/tools/soak.sh .build/nginx-1.31.8-debug/objs/nginx 120 4
+ci/tools/ci-build.sh nginx 1.31.11 debug
+USE_VALGRIND=1 ci/tools/soak.sh .build/nginx-1.31.11-debug/objs/nginx 120 4
 ```
 
 ## CI

@@ -7,11 +7,11 @@ configurations, collector logs, values received by Prometheus, and container
 IDs remain there.
 
 ```sh
-bash ci/tools/ci-build.sh nginx 1.31.8
+bash ci/tools/ci-build.sh nginx 1.31.11
 python3 -m unittest discover -s ci/tests -p 'test_scraper*.py'
 python3 ci/tools/scraper_matrix.py \
-  --nginx .build/nginx-1.31.8-debug/objs/nginx \
-  --module .build/nginx-1.31.8-debug/objs/ngx_http_shield_module.so \
+  --nginx .build/nginx-1.31.11-debug/objs/nginx \
+  --module .build/nginx-1.31.11-debug/objs/ngx_http_shield_module.so \
   --output /tmp/shield-scrapers
 ```
 
@@ -56,8 +56,8 @@ For example:
 
 ```sh
 python3 ci/tools/scraper_matrix.py \
-  --nginx .build/nginx-1.31.8-debug/objs/nginx \
-  --module .build/nginx-1.31.8-debug/objs/ngx_http_shield_module.so \
+  --nginx .build/nginx-1.31.11-debug/objs/nginx \
+  --module .build/nginx-1.31.11-debug/objs/ngx_http_shield_module.so \
   --collector telegraf-json --negative-control-valid-as-invalid \
   --output /tmp/shield-scrapers-control
 ```
