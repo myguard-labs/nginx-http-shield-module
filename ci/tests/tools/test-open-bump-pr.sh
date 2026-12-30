@@ -14,7 +14,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "${work:?}"' EXIT
 fail() {
-    echo "FAIL: $1" >&2; exit 1
+    echo "FAIL: $1" >&2
+    exit 1
 }
 
 mkdir "$work/bin" "$work/repo"

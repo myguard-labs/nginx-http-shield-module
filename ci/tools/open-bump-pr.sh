@@ -44,7 +44,8 @@ trap 'rm -rf "$work"' EXIT
 git diff --cached --no-renames --diff-filter=d --name-only -z |
     while IFS= read -r -d '' path; do
         [ ! -L "$path" ] || {
-            echo "$path is a link, not a file to publish" >&2; exit 1
+            echo "$path is a link, not a file to publish" >&2
+            exit 1
         }
         base64 -w0 "$path" >"$work/contents"
         jq -n --arg path "$path" --rawfile contents "$work/contents" '{$path, $contents}'
@@ -57,7 +58,8 @@ git diff --cached --no-renames --diff-filter=D --name-only -z |
 exists=false
 if tip="$(gh api "repos/$repo/commits/$branch" --jq '.sha + " " + (.commit.message | split("\n")[0])' 2>/dev/null)"; then
     [ "${tip#* }" = "$headline" ] || [ "${tip%% *}" = "$base" ] || {
-        echo "$branch has another commit on top: $tip" >&2; exit 1
+        echo "$branch has another commit on top: $tip" >&2
+        exit 1
     }
     exists=true
 fi
@@ -92,13 +94,15 @@ jq -e '.data.createCommitOnBranch.commit.signature.isValid == true' "$work/respo
 }
 got="$(jq -r .data.createCommitOnBranch.commit.tree.oid "$work/response")"
 [ "$got" = "$tree" ] || {
-    echo "the commit has other contents or file modes than this checkout: tree $got, want $tree" >&2; exit 1
+    echo "the commit has other contents or file modes than this checkout: tree $got, want $tree" >&2
+    exit 1
 }
 oid="$(jq -er .data.createCommitOnBranch.commit.oid "$work/response")"
 if "$exists"; then
     now="$(gh api "repos/$repo/commits/$branch" --jq '.sha + " " + (.commit.message | split("\n")[0])')"
     [ "$now" = "$tip" ] || {
-        echo "$branch changed during this run: $now" >&2; exit 1
+        echo "$branch changed during this run: $now" >&2
+        exit 1
     }
     gh api --method PATCH "repos/$repo/git/refs/heads/$branch" -f sha="$oid" -F force=true >/dev/null
 else
