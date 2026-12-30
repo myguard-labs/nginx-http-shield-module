@@ -1,6 +1,6 @@
 ---
 name: scan
-# Not a member of the PR entry point, so its own triggers are its own business.
+# No workflow calls it, so its own triggers are its own business.
 on:
   schedule:
     - cron: '0 3 1 * *'

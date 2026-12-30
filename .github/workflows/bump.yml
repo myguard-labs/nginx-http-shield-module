@@ -1,39 +1,12 @@
-# sync-sha: 5bd6def34e4ae35e03755e30443ed7110333e39868ab1f571afc7e2e27563a09
+# sync-sha: a20a23631ddb5fc5ac929fc15f9c6f2a841ec8714d2c3cfe200c57b3ba7c754c
 name: Bump versions
 
-# Weekly: check nginx.org/angie.software for newer releases than what's
-# pinned, and move every GitHub Action sha pin and pinned linter version to
-# its newest release. ci/tools/bump-versions.sh does the actual work (also
-# runnable locally with --dry-run to preview).
+# Weekly: move the pins for nginx, angie, the actions and the linters to the newest
+# release and open a pull request (ci/tools/bump-versions.sh, --dry-run to preview).
+# The ci/t/harness submodule is not touched: it is our own test harness.
 #
-# Unlike nginx-skeleton-module, this repo has no ci/vendor/nginx-tests
-# submodule -- there is no vendored-upstream-test arm here to run. ci/t/harness
-# IS a real submodule but is the test HARNESS, not a vendored test corpus, and
-# is intentionally NOT touched by this workflow.
-#
-# Opens a PR rather than pushing straight to main -- main carries a
-# required-pull-request ruleset with no bypass actor, so a direct push is
-# always rejected (GH013). The bot pushes a branch and opens a PR via
-# BUMP_PR_TOKEN (a classic PAT -- the default GITHUB_TOKEN cannot create
-# PRs on myguard-labs repos). Normal review/required-checks gate the merge.
-#
-# BUMP_PR_TOKEN authenticates BOTH halves: gh (via GH_TOKEN) for the PR, and
-# git (via GIT_ASKPASS) for the branch push.
-#
-# BUMP_PR_TOKEN is provisioned: the "Require BUMP_PR_TOKEN" guard below passes.
-# (It was absent when this workflow was written, and this comment claimed so
-# for far too long after the secret was added -- verified 2026-08-25 against
-# run 32690729318, whose step 2 succeeds and whose step 4 "Run bump script"
-# is the failure. A stale cause in a header sends every reader to the wrong
-# step, so re-check it here before believing it.)
-#
-# The guard stays because an UNSET secret must not look like an up-to-date
-# repo: without it the run would die mid-script inside bump-actions.sh's
-# api.github.com lookup, which is nginx-skeleton-module's failure mode (see
-# run 30791888680 and the 2026-07-27 skeleton run).
-#
-# Action pins (keep in sync with build-test.yml):
-# actions/checkout@v5.1.0 -> fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+# main only takes pull requests, and the default GITHUB_TOKEN cannot open one in
+# this organization. BUMP_PR_TOKEN, a classic token, does both the push and that.
 
 on:
   schedule:
@@ -51,24 +24,16 @@ permissions:
 jobs:
   bump:
     name: Bump nginx/angie/action/linter pins
-    # schedule + workflow_dispatch only -- never pull_request -- so this is
-    # allowed on the self-hosted builder02 runner, same trust boundary as
-    # ci-deep.yml (see that workflow's header for the full rationale).
-    runs-on: [self-hosted, builder02, lxc]
+    runs-on: ${{ fromJSON(vars.POOL || '["ubuntu-latest"]') }}
     timeout-minutes: 15
     steps:
+      # Without this a missing secret fails halfway through the lookups.
       - name: Require BUMP_PR_TOKEN
         env:
           BUMP_PR_TOKEN: ${{ secrets.BUMP_PR_TOKEN }}
         run: |
-          set -euo pipefail
           if [ -z "$BUMP_PR_TOKEN" ]; then
-            echo "::error::secrets.BUMP_PR_TOKEN is not set on this repo (or org)." \
-                 "This workflow needs a classic GitHub PAT with repo scope, added" \
-                 "as the BUMP_PR_TOKEN secret, to push a branch and open a PR --" \
-                 "the default GITHUB_TOKEN cannot create PRs on myguard-labs" \
-                 "repos. Failing fast here rather than partway through the bump" \
-                 "script. See this workflow's header comment for detail."
+            echo "::error::the secret BUMP_PR_TOKEN is not set for this repository"
             exit 1
           fi
 
@@ -82,11 +47,8 @@ jobs:
       - name: Run bump script
         id: bump
         env:
-          # The angie release lookup and every action-pin lookup hit
-          # api.github.com; unauthenticated, the shared runner IP is
-          # rate-limited to 403s. bump-actions.sh treats a failed lookup as
-          # fatal rather than "nothing to bump", so a missing/expired token
-          # fails this step instead of quietly leaving the pins to rot.
+          # Without a token GitHub limits the lookups by address, which many
+          # runners share.
           GH_TOKEN: ${{ secrets.BUMP_PR_TOKEN }}
         run: bash ci/tools/bump-versions.sh
 
@@ -108,11 +70,8 @@ jobs:
           git commit -m "chore: bump nginx/angie/action/linter pins
 
           Automated weekly version check (ci/tools/bump-versions.sh)."
-          # persist-credentials is false, so the checkout leaves no git
-          # credential behind and a plain `git push` prompts for a username.
-          # GH_TOKEN authenticates gh but not git, so hand git its own
-          # credential via the askpass helper -- keeps the token out of argv
-          # and out of .git/config, unlike an inline x-access-token@ URL.
+          # GH_TOKEN is for gh only. The helper gives git its token without
+          # putting it in an argument or in .git/config.
           git config credential.helper ''
           askpass="$(mktemp)"
           cat > "$askpass" <<'ASKPASS'
@@ -123,14 +82,9 @@ jobs:
           esac
           ASKPASS
           chmod 700 "$askpass"
-          # Force-push: the branch name is date-based, so a same-day re-run
-          # (a manual dispatch, or a retry after a failure) collides with the
-          # branch the earlier run created and is otherwise rejected
-          # non-fast-forward. The branch is bot-owned and disposable.
+          # Force: a second run on the same day has the same branch name.
           GIT_ASKPASS="$askpass" git push --force-with-lease origin "$branch"
           rm -f "$askpass"
-          # An open PR for this branch may already exist from that earlier
-          # run; the push above has refreshed it, so there is nothing to do.
           if [ -n "$(gh pr list --head "$branch" --state open --json number -q '.[0].number')" ]; then
             echo "PR for $branch already open, refreshed by the push"
             exit 0

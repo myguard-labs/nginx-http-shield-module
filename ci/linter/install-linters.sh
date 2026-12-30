@@ -44,7 +44,7 @@ SUDO=""
 # tool<TAB>apt package -- checked with command -v <tool>
 APT_TOOLS=(
     "shellcheck:shellcheck" # sh/bash
-    "shfmt:shfmt"           # sh/bash formatting parity with build-test.yml
+    "shfmt:shfmt"           # sh/bash formatting as lint-sh.sh checks it
     "cppcheck:cppcheck"     # C
     "flawfinder:flawfinder" # C, risky-API scan
     "yamllint:yamllint"     # YAML
@@ -91,8 +91,7 @@ PIPX_TOOLS=(
 )
 # apt has no libtest-nginx-perl on every target release; cpan always does.
 CPAN_MODULES=(
-    "Test::Nginx::Socket" # the ci/t/*.t suite; also makes `perl -c` work
-    "Perl::Critic"        # fallback if libperl-critic-perl was missing
+    "Perl::Critic" # fallback if libperl-critic-perl was missing
 )
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -169,6 +168,10 @@ for m in "${CPAN_MODULES[@]}"; do
         $SUDO cpanm --notest "$m" || rc=1
     fi
 done
+
+# The ci/t/*.t suite; also makes `perl -c` work. One pinned version, as in CI.
+echo "Test::Nginx"
+"$(dirname "$0")/../tools/install-test-nginx.sh" || rc=1
 
 install_actionlint() {
     # No apt package on the target releases and no pip/cpan equivalent: a Go

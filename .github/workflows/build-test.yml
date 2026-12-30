@@ -1,868 +1,148 @@
-# sync-sha: dca2ed8e8e30c2bb95ee3e221afdb82fdcbdf7668960e72a1e1dfe44ff89facb
-name: Build and Test
+# sync-sha: b80fb2c6fbd4c7ad55267122596c805856464ba98a985d1b6c7c34c99e408913
+name: Build&Test
+
+# Build one server with the module and run every test that the packaged build can
+# run. CI calls this for nginx mainline. CI Deep calls it for each supported server,
+# with `full`. prober.yml has the tests that need the test harness in the module.
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 on:
-  workflow_dispatch: {}
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      server:
+        description: "A key of .github/versions.env: NGINX_VERSION, NGINX_STABLE or ANGIE_VERSION"
+        type: string
+        default: NGINX_VERSION
+      full:
+        description: Also run the unit tests as a 32-bit binary
+        type: boolean
+        default: false
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: build-test-${{ github.workflow }}-${{ github.ref }}-${{ inputs.server }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  validation:
-    name: Validation
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-          submodules: true
-
-      - name: Install validation tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cppcheck shellcheck shfmt prometheus
-
-      - name: Validate scripts and source
-        run: |
-          # Every tracked shell script: syntax, shellcheck, and shfmt format.
-          # shfmt is gated (-d exits non-zero on any diff) so formatter-only
-          # drift can never re-accumulate. House style: -i 4 -ci (4-space,
-          # switch-case indented), matching the committed scripts.
-          # git ls-files emits one path per line; iterate safely, no glob split.
-          while IFS= read -r s; do
-            bash -n "$s"
-            # -x follows sourced files (ci/linter/* all source lib.sh), and
-            # must stay identical to ci/linter/lint-sh.sh's invocation -- that
-            # script exists to predict THIS step, so the two move together.
-            shellcheck -x "$s"
-            shfmt -i 4 -ci -d "$s"
-          done < <(git ls-files '*.sh')
-          cppcheck \
-            --enable=warning,performance,portability \
-            --error-exitcode=1 \
-            --suppress=missingIncludeSystem \
-            --suppress=normalCheckLevelMaxBranches \
-            --suppress=unusedFunction \
-            --suppress=unusedStructMember \
-            '-DNGINX_VER="nginx/test"' \
-            -I src \
-            src/ngx_http_shield_module.c \
-            src/ngx_http_shield_ban.c \
-            src/ngx_shield_probe_hooks.c
-          git diff --check
-
-      - name: Check configuration-test sanitizer scope
-        run: |
-          python3 -m unittest discover -s ci/tests -p test_config_environment.py
-          python3 -m unittest discover -s ci/tests -p test_allowlist_environment.py
-
-      - name: Check lifetime harness compiler selection
-        run: python3 ci/tests/test_config_lifetime_compiler.py -v
-
-      - name: Check allowlist harness compiler selection
-        run: python3 ci/tests/test_allowlist_compiler.py -v
-
-      - name: Check allowlist Python assertion mode
-        run: python3 -m unittest -v ci/tests/test_allowlist_mode.py
-
-      - name: Check assertion-dependent test drivers
-        run: |
-          python3 ci/tests/test_optimization_guards.py
-          python3 ci/tests/test_cve_cleanup.py
-
-      - name: Check deployment analysis and diagnostic control
-        run: |
-          python3 ci/tests/test_deployment_checker.py -v
-          if python3 ci/tests/test_deployment_checker.py --faulty-expected \
-              -k test_unsafe_golden > /tmp/deployment-checker-control.log 2>&1; then
-            cat /tmp/deployment-checker-control.log
-            echo 'faulty diagnostic control unexpectedly passed' >&2
-            exit 1
-          fi
-          grep -F "missing expected diagnostic: {'deliberately_wrong_diagnostic'}" \
-            /tmp/deployment-checker-control.log
-
-      - name: Validate monitoring kit
-        run: |
-          promtool --version
-          promtool check rules contrib/prometheus-alerts.yml
-          promtool check config contrib/prometheus-scrape.yml
-          promtool test rules ci/tests/shield-alerts-test.yml
-          python3 ci/tests/test_operator_kit.py
-          python3 -m unittest discover -s ci/tests -p 'test_scraper*.py'
-
-      - name: Check runner trust boundary
-        run: bash ci/tools/check-workflow-runners.sh
-
-      - name: Lint workflows
-        run: |
-          version=1.7.7
-          base="https://github.com/rhysd/actionlint/releases/download/v${version}"
-          tarball="actionlint_${version}_linux_amd64.tar.gz"
-          # Verify the tarball against the checksums file published in the same
-          # signed release before executing it, so a tampered asset fails.
-          curl -fsSL -o /tmp/actionlint.tgz "${base}/${tarball}"
-          curl -fsSL -o /tmp/actionlint.checksums \
-            "${base}/actionlint_${version}_checksums.txt"
-          ( cd /tmp && grep " ${tarball}\$" actionlint.checksums \
-              | sed 's#'"${tarball}"'#actionlint.tgz#' | sha256sum -c - )
-          tar -xzf /tmp/actionlint.tgz -C /tmp actionlint
-          PATH="/tmp:$PATH" ci/linter/actionlint-compat.sh \
-            .github/workflows/*.yml
-
-      - name: Audit workflows (zizmor)
-        run: |
-          # Pinned: an unpinned scanner is both a supply-chain risk and a
-          # source of surprise CI breakage. Fails the job on any finding, so a
-          # reintroduced template injection cannot merge.
-          pip install --quiet 'zizmor==1.32.0'
-          zizmor --no-progress .github/workflows/
-
-  build:
-    name: Build
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-          submodules: true
-
-      - name: Load version pins
-        run: bash .github/scripts/load-versions.sh
-
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential curl libpcre2-dev zlib1g-dev
-
-      - name: Restore build cache (ccache + source + build tree)
-        uses: ./.github/actions/build-cache # zizmor: ignore[self-repository] local action requires ./ syntax
-        with:
-          mode: debug
-          nginx-version: ${{ env.NGINX_VERSION }}
-
-      - name: Build server and dynamic module
-        run: |
-          bash ci/tools/ci-build.sh nginx "$NGINX_VERSION"
-          build=".build/nginx-${NGINX_VERSION}-debug/objs"
-          test -f "$build/ngx_http_shield_module.so"
-
-      # `-t` alone only proves a single minimal directive parses. `-T` dumps the
-      # fully-merged config, which is what actually exercises directive
-      # inheritance across nested contexts -- the case a real multi-server/
-      # multi-location config hits that a one-location smoke test never would.
-      - name: Module directives survive a merged multi-context dump (-T)
-        run: |
-          set -euo pipefail
-          build="$PWD/.build/nginx-${NGINX_VERSION}-debug"
-          tp="$RUNNER_TEMP/dumptest"
-          mkdir -p "$tp/logs"
-          cat > "$tp/nginx.conf" <<EOF
-          load_module $build/objs/ngx_http_shield_module.so;
-          events {}
-          http {
-              server {
-                  listen 18097;
-                  location /a { shield block; empty_gif; }
-                  location /b {
-                      shield detect;
-                      shield_status 404;
-                      location /b/inner { shield_body on; empty_gif; }
-                  }
-              }
-              server {
-                  listen 18096;
-                  location /c { shield off; empty_gif; }
-              }
-          }
-          EOF
-          out="$("$build/objs/nginx" -T -p "$tp" -c "$tp/nginx.conf")"
-          echo "$out"
-          for want in "location /a" "location /b/inner" "location /c"; do
-            echo "$out" | grep -qF "$want" \
-              || { echo "FAIL: -T dump missing '$want'" >&2; exit 1; }
-          done
-          echo "OK: directives survived merged multi-context dump"
-
-      - name: Strict module compile
-        run: |
-          build=".build/nginx-${NGINX_VERSION}-debug"
-          cflags=$(awk '/^CFLAGS[[:space:]]*=/{sub(/^CFLAGS[[:space:]]*=[[:space:]]*/,""); print; exit}' "$build/objs/Makefile")
-          incs=$(awk '/^ALL_INCS[[:space:]]*=/{found=1} found{line=$0; sub(/^ALL_INCS[[:space:]]*=[[:space:]]*/,"",line); continued=(line ~ /\\$/); gsub(/\\$/, "", line); printf "%s ", line; if (!continued) exit}' "$build/objs/Makefile")
-          # cflags and incs are compiler flag lists and must word-split.
-          # shellcheck disable=SC2086
-          (
-            cd "$build"
-            for src in ngx_http_shield_module ngx_http_shield_ban \
-                       ngx_shield_probe_hooks; do
-              # -DNGX_TEST_HARNESS so the probe hooks are compiled as real code
-              # rather than as the empty translation unit they collapse to
-              # without it -- a strict-compile gate that only ever saw the
-              # disabled form would prove nothing about the code that actually
-              # runs in CI. The harness include path comes with it, since the
-              # hooks include ngx_test_probe.h.
-              cc -c -fPIC $cflags \
-                -Wall -Wextra -Wshadow -Wstrict-prototypes \
-                -Wstrict-aliasing -Wunreachable-code -Werror \
-                -Wno-unused-parameter \
-                -DNGX_TEST_HARNESS \
-                -I "$GITHUB_WORKSPACE/src" \
-                -I "$GITHUB_WORKSPACE/ci/t/harness/src" \
-                $incs "$GITHUB_WORKSPACE/src/${src}.c" \
-                -o "/tmp/${src}.o"
-            done
-          )
-
-  test-nginx:
-    name: Test::Nginx
+  test:
+    name: Build and test (${{ inputs.server }})
+    # Pull requests come from anywhere, and this repository is public: hosted
+    # runners only (ci/tools/check-workflow-runners.sh).
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
+      # Each job that binds ports has its own 64 ports, so that no two can meet
+      # where runners share a network.
       TEST_BASE_PORT: '19200'
     steps:
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
           submodules: true
+          fetch-depth: 0 # the unit tests also replay an older revision
 
       - name: Load version pins
         run: bash .github/scripts/load-versions.sh
 
+      - name: Select the server
+        env:
+          SERVER: ${{ inputs.server }}
+        run: ci/tools/select-server.sh "$SERVER" debug
+
       - name: Install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential curl libpcre2-dev zlib1g-dev \
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y \
+            build-essential clang curl libpcre2-dev zlib1g-dev \
             cpanminus libio-socket-ssl-perl
-          # Test::Nginx is not packaged on the runner; install it from CPAN.
-          # Pin Test::Nginx to an exact version + SHA-256 (S27-10 / audit
-          # F7): an unpinned `cpanm Test::Nginx` runs install code from whatever
-          # CPAN serves, as root. Keep in lockstep with ci-deep.yml.
-          TEST_NGINX_SHA256="8b47ac9d3489ab2289cb2d8bbdbf059878b8fef222b6fe74ad6148e1a280a6dc"
-          TEST_NGINX_URL="https://cpan.metacpan.org/authors/id/A/AG/AGENT/Test-Nginx-0.32.tar.gz"
-          tgz="$(mktemp --suffix=.tar.gz)"
-          curl -fsSL "$TEST_NGINX_URL" -o "$tgz"
-          echo "${TEST_NGINX_SHA256}  ${tgz}" | sha256sum -c -
-          sudo cpanm --notest --quiet "$tgz"
+          ci/tools/install-test-nginx.sh
 
-      - name: Build dynamic module
-        run: bash ci/tools/ci-build.sh nginx "$NGINX_VERSION"
+      - name: Restore build caches
+        uses: ./.github/actions/build-cache # zizmor: ignore[self-repository] -- actionlint rejects $/ here
+        with:
+          mode: debug
+          flavor: ${{ env.FLAVOR }}
+          nginx-version: ${{ env.VERSION }}
 
-      # Runs BEFORE the first step that binds the band -- `prove` below, not
-      # just the runtime suite. Fails if the band reaches the kernel ephemeral
-      # range or is already occupied by a leftover server, either of which
-      # would otherwise surface inside a suite as a bind error or a timeout
-      # with no cause attached.
-      - name: Verify this job's port band is free
+      - name: Build
+        run: bash ci/tools/ci-build.sh "$FLAVOR" "$VERSION"
+
+      - name: Module loads, merges, refuses bad values, compiles strictly
+        run: ci/tools/check-module.sh "$BUILD"
+
+      # The unit tests need nginx's own source tree, so not on angie. The first one
+      # drives the shared ban state with its own clock and addresses, which one
+      # loopback client cannot do.
+      - name: Unit tests
+        if: env.FLAVOR == 'nginx'
+        env:
+          NGINX_VERSION: ${{ env.VERSION }}
+          ASAN_OPTIONS: halt_on_error=1:abort_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          CC=clang EXTRA_CFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all" \
+            bash ci/t/run-ban-unit.sh
+          bash ci/tests/unit/run.sh
+
+      # Catches size_t/int truncation that 64-bit types absorb. `clean` first: the
+      # objects of the step above have the wrong ELF class.
+      - name: Unit tests and atomic fallback (32-bit)
+        if: inputs.full && env.FLAVOR == 'nginx'
+        env:
+          NGINX_VERSION: ${{ env.VERSION }}
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y gcc-multilib file
+          bash ci/tests/unit/run.sh clean
+          CC="gcc -m32" bash ci/tests/unit/run.sh
+          bash ci/tests/test_atomic_fallback_i386.sh
+
+      # Keep this above the first step that binds a port.
+      - name: The ports are free
         run: bash ci/tools/max-port.sh "$TEST_BASE_PORT"
 
-      - name: Run ci/t/
+      - name: Test::Nginx
         env:
-          TEST_NGINX_BINARY: ${{ github.workspace }}/.build/nginx-${{ env.NGINX_VERSION }}-debug/objs/nginx
-          TEST_NGINX_LOAD_MODULES: ${{ github.workspace }}/.build/nginx-${{ env.NGINX_VERSION }}-debug/objs/ngx_http_shield_module.so
+          TEST_NGINX_LOAD_MODULES: ${{ env.BUILD }}/objs/ngx_http_shield_module.so
+          TEST_NGINX_PORT: ${{ env.TEST_BASE_PORT }}
+          TEST_NGINX_SERVROOT: ${{ github.workspace }}/ci/t/servroot
+          # The default of about 2s times out on a busy host.
           TEST_NGINX_TIMEOUT: "20"
-          # Test::Nginx defaults this to $CWD/t/servroot, which no longer
-          # exists now that the suite lives under ci/t/.
-          TEST_NGINX_SERVROOT: ${{ github.workspace }}/ci/t/servroot
-          TEST_NGINX_PORT: ${{ env.TEST_BASE_PORT }}
         run: |
-          prove -v ci/t/ ci/causal/http.t
-          python3 ci/backend/check.py --nginx "$TEST_NGINX_BINARY" \
-            --module "$TEST_NGINX_LOAD_MODULES" --output /tmp/backend-contract.json
+          # Test::Nginx also wants the server on PATH, to ask for its version.
+          PATH="$BUILD/objs:$PATH" TEST_NGINX_BINARY="$BUILD/objs/$FLAVOR" \
+            prove -v ci/t/ ci/causal/http.t
 
-  asan:
-    name: ASan and UBSan
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      TEST_BASE_PORT: '19260'
-    steps:
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-          submodules: true
-      - name: Load version pins
-        run: bash .github/scripts/load-versions.sh
-
-      - name: Install dependencies
+      - name: Backend contract
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential curl libpcre2-dev zlib1g-dev \
-            cpanminus libio-socket-ssl-perl
-          # Pin Test::Nginx to an exact version + SHA-256 (S27-10 / audit
-          # F7): an unpinned `cpanm Test::Nginx` runs install code from whatever
-          # CPAN serves, as root. Keep in lockstep with ci-deep.yml.
-          TEST_NGINX_SHA256="8b47ac9d3489ab2289cb2d8bbdbf059878b8fef222b6fe74ad6148e1a280a6dc"
-          TEST_NGINX_URL="https://cpan.metacpan.org/authors/id/A/AG/AGENT/Test-Nginx-0.32.tar.gz"
-          tgz="$(mktemp --suffix=.tar.gz)"
-          curl -fsSL "$TEST_NGINX_URL" -o "$tgz"
-          echo "${TEST_NGINX_SHA256}  ${tgz}" | sha256sum -c -
-          sudo cpanm --notest --quiet "$tgz"
+          python3 ci/backend/check.py --nginx "$BUILD/objs/$FLAVOR" \
+            --module "$BUILD/objs/ngx_http_shield_module.so" \
+            --output "$RUNNER_TEMP/backend-contract.json"
 
-      # Static + sanitizer build so the ASan/UBSan runtime is linked into the
-      # server binary; then drive every attack path through the Test::Nginx
-      # suite with halt-on-error so any memory or UB fault fails the job.
-      - name: Build with sanitizers
-        run: bash ci/tools/ci-build.sh nginx "$NGINX_VERSION" asan
-
-      # Runs BEFORE the first step that binds the band -- `prove` below, not
-      # just the runtime suite. Fails if the band reaches the kernel ephemeral
-      # range or is already occupied by a leftover server, either of which
-      # would otherwise surface inside a suite as a bind error or a timeout
-      # with no cause attached.
-      - name: Verify this job's port band is free
-        run: bash ci/tools/max-port.sh "$TEST_BASE_PORT"
-
-      - name: Run ci/t/ under ASan and UBSan
-        env:
-          TEST_NGINX_BINARY: ${{ github.workspace }}/.build/nginx-${{ env.NGINX_VERSION }}-asan/objs/nginx
-          TEST_NGINX_TIMEOUT: "30"
-          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1:abort_on_error=1
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-          TEST_NGINX_SERVROOT: ${{ github.workspace }}/ci/t/servroot
-          TEST_NGINX_PORT: ${{ env.TEST_BASE_PORT }}
-        run: |
-          prove -v ci/t/ ci/causal/http.t
-          python3 ci/backend/check.py --nginx "$TEST_NGINX_BINARY" \
-            --module "$TEST_NGINX_LOAD_MODULES" --output /tmp/backend-contract.json
-
-      - name: Rejected reload replacement lifetime
-        env:
-          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1:abort_on_error=1
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: |
-          python3 ci/tools/test_reload_lifetime.py \
-            --nginx "$GITHUB_WORKSPACE/.build/nginx-${NGINX_VERSION}-asan/objs/nginx" \
-            --port "$((TEST_BASE_PORT + 32))"
-          python3 ci/tools/test_policy_rollback.py \
-            --nginx "$GITHUB_WORKSPACE/.build/nginx-${NGINX_VERSION}-asan/objs/nginx" \
-            --port "$((TEST_BASE_PORT + 33))"
-
-  reporter-tests:
-    name: Reporter unit tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-          submodules: true
-
-      - name: Install pytest
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-pytest python3-pytest-cov
-
-      # The AbuseIPDB reporter (reporter/abuseipdb-reporter.py) runs out of band
-      # from nginx; these tests exercise its suppression, backoff, PII-strip and
-      # offset-persistence logic with no network (dry-run / monkeypatched).
-      # --cov-fail-under gates the coverage so a future edit that drops a tested
-      # path (or adds an untested one) fails the PR rather than silently rotting.
-      - name: Run reporter unit tests with coverage
-        run: |
-          python3 -m pytest -q reporter/test_abuseipdb_reporter.py \
-            ci/tests/test_reporter_boundaries.py ci/tests/test_reporter_verdicts.py \
-            --cov=. --cov-report=term-missing --cov-fail-under=95
-
-  ban-unit:
-    name: Ban unit harness
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-          # Offline replay needs the immutable scanner baseline.
-          fetch-depth: 0
-          submodules: true
-      - name: Load version pins
-        run: bash .github/scripts/load-versions.sh
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential gcc-multilib clang curl libpcre2-dev zlib1g-dev
-
-      # The ban shared-memory state engine (src/ngx_http_shield_ban.c) is driven
-      # by a direct-call harness with synthetic addresses + a synthetic clock --
-      # the multi-node rbtree, LRU eviction, window-slide and ban-expiry paths
-      # Test::Nginx cannot reach (single loopback client, no clock control).
-      # Run it under ASan/UBSan so the eviction pointer walk is fault-checked.
-      - name: Configure nginx tree (headers + ngx_rbtree.c)
-        run: bash ci/tools/ci-build.sh nginx "$NGINX_VERSION"
-
-      - name: Build and run ban unit harness (ASan/UBSan)
-        env:
-          CC: clang
-          EXTRA_CFLAGS: "-fsanitize=address,undefined -fno-sanitize-recover=all"
-          ASAN_OPTIONS: halt_on_error=1:abort_on_error=1
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: bash ci/t/run-ban-unit.sh
-
-      # Scan-core direct-call unit tests (src/ngx_http_shield_scan.c), the
-      # decoder/automaton-boundary layer ci/t (needs a live nginx) and
-      # ci/fuzz (asserts invariants, not named values) each cannot state on
-      # their own -- see ci/tests/unit/run.sh's header. Same nginx tree this
-      # job already configured above; plain cc is enough, no sanitizers, it
-      # runs in well under a second.
-      - name: Build and run scan-core unit tests
-        run: bash ci/tests/unit/run.sh
-
-      - name: Exercise atomic fallback fixture (i386)
-        run: bash ci/tests/test_atomic_fallback_i386.sh
-
-  prober:
-    name: Prober rules (${{ matrix.flavor }}, ${{ matrix.mode }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - flavor: nginx
-            version_key: NGINX_VERSION
-            mode: debug
-          - flavor: angie
-            version_key: ANGIE_VERSION
-            mode: debug
-          # The fault injector drives allocation-failure paths, which is exactly
-          # where a missed cleanup turns into a use-after-free -- so one leg runs
-          # the whole rule set against an ASan/UBSan build. run.sh disables leak
-          # detection only (nginx never frees its config pool), everything else
-          # ASan reports still fails the job.
-          - flavor: nginx
-            version_key: NGINX_VERSION
-            mode: asan
-    steps:
-      # submodules: the prober engine lives in ci/t/harness (nginx-module-testkit).
-      # Without it ci/t/prober/run.sh bails, so this is not optional for this job.
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-          submodules: true
-      - name: Load version pins
-        run: bash .github/scripts/load-versions.sh
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential curl libpcre2-dev zlib1g-dev
-
-      # The expansion goes through a step env var rather than straight into the
-      # run block: an inline ${{ }} is substituted into the script text before
-      # the shell ever sees it, which is the template-injection shape zizmor
-      # fails the Validation job on.
-      - name: Resolve version
-        env:
-          # Computed env index is intentional: version_key picks which
-          # pinned-version var (NGINX_VERSION / ANGIE_VERSION) applies to this
-          # matrix leg. Both keys and values come from the matrix `include:`
-          # above, not from any external input.
-          RESOLVED_VERSION: ${{ env[matrix.version_key] }} # zizmor: ignore[obfuscation]
-        run: echo "VER=$RESOLVED_VERSION" >> "$GITHUB_ENV"
-
-      # This is the angie leg's whole point. Stock Test::Nginx::Socket refuses to
-      # run against angie: it probes the version banner and requires
-      # "nginx version: x.y", while angie answers "Angie version: Angie/x.y", so
-      # it bails before the first test. Until now the angie leg was therefore
-      # build-and-load only. The prober reads no banner, so angie gets the same
-      # functional coverage nginx does.
-      - name: Build server with the test harness
-        env:
-          MATRIX_FLAVOR: ${{ matrix.flavor }}
-          MATRIX_MODE: ${{ matrix.mode }}
-        run: TEST_HARNESS=1 bash ci/tools/ci-build.sh "$MATRIX_FLAVOR" "$VER" "$MATRIX_MODE"
-
-      # SAN=1 puts the prober itself under ASan/UBSan on the sanitized leg: it
-      # parses rule files and raw socket bytes, so it gets the same treatment as
-      # the module it is testing.
-      - name: Build the prober
-        env:
-          MATRIX_MODE: ${{ matrix.mode }}
-        run: SAN=$([ "$MATRIX_MODE" = asan ] && echo 1 || echo 0) bash ci/t/harness/ci/prober/build.sh
-
-      - name: Run prober rules
-        env:
-          NGX_BUILD_MODE: ${{ matrix.mode }}
-          MATRIX_FLAVOR: ${{ matrix.flavor }}
-        run: bash ci/t/prober/run.sh "$MATRIX_FLAVOR" "$VER"
-
-      - name: Check metric counters, slab pressure and concurrent snapshots
-        env:
-          MATRIX_FLAVOR: ${{ matrix.flavor }}
-          MATRIX_MODE: ${{ matrix.mode }}
-          ASAN_OPTIONS: halt_on_error=1:abort_on_error=1
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: |
-          build="$PWD/.build/${MATRIX_FLAVOR}-${VER}-${MATRIX_MODE}/objs"
-          binary="$build/nginx"
-          [ -x "$binary" ] || binary="$build/angie"
-          module=()
-          if [ -f "$build/ngx_http_shield_module.so" ]; then
-            module=(--module "$build/ngx_http_shield_module.so")
-          fi
-          python3 ci/tests/test_metrics_counters.py --nginx "$binary" \
-            "${module[@]}" --output "$PWD/.build/metrics-counters"
-          python3 ci/tests/test_cve_controls.py --nginx "$binary" \
-            "${module[@]}" --output "$PWD/.build/cve-controls"
-          ASAN_OPTIONS="${ASAN_OPTIONS}:detect_leaks=0" python3 ci/tests/test_allowlist.py --nginx "$binary" \
-            "${module[@]}" --output "$PWD/.build/allowlist"
-          extra=()
-          if [ "$MATRIX_MODE" = asan ]; then
-            extra=("-fsanitize=address,undefined" -fno-omit-frame-pointer)
-          fi
-          EXTRA_CFLAGS="${extra[*]}" bash ci/t/run-allowlist-unit.sh "${build%/objs}"
-
-      - name: Check gzip inspection and immutable forwarding
-        env:
-          MATRIX_FLAVOR: ${{ matrix.flavor }}
-          MATRIX_MODE: ${{ matrix.mode }}
-          ASAN_OPTIONS: halt_on_error=1:abort_on_error=1
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: |
-          build="$PWD/.build/${MATRIX_FLAVOR}-${VER}-${MATRIX_MODE}/objs"
-          binary="$build/nginx"
-          [ -x "$binary" ] || binary="$build/angie"
-          module=()
-          if [ -f "$build/ngx_http_shield_module.so" ]; then
-            module=(--module "$build/ngx_http_shield_module.so")
-            readelf -d "$build/ngx_http_shield_module.so" \
-              > "$PWD/.build/gzip-module-needed.txt"
-            grep -Fq 'Shared library: [libz.so' "$PWD/.build/gzip-module-needed.txt"
-          fi
-          flags=""
-          if [ "$MATRIX_MODE" = asan ]; then
-            flags="-fsanitize=address,undefined -fno-sanitize-recover=all"
-          fi
-          EXTRA_CFLAGS="$flags" bash ci/t/run-gzip-unit.sh
-          for control in disable-decoder wrong-byte-oracle; do
-            set +e
-            python3 ci/tests/test_compressed_body.py --nginx "$binary" \
-              "${module[@]}" --output "$PWD/.build/gzip-$control" \
-              "--$control" >"$PWD/.build/gzip-$control.log" 2>&1
-            rc=$?
-            set -e
-            test "$rc" = 1
-            if [ "$control" = disable-decoder ]; then
-              grep -Fq "AssertionError: ('attack', 200" "$PWD/.build/gzip-$control.log"
-            else
-              grep -Fq 'AssertionError: benign' "$PWD/.build/gzip-$control.log"
-            fi
-          done
-          for fault in exit stderr-asan error-log-ubsan; do
-            set +e
-            python3 ci/tests/test_compressed_body.py --nginx "$binary" \
-              "${module[@]}" --output "$PWD/.build/gzip-teardown-$fault" \
-              --fault-teardown "$fault" >"$PWD/.build/gzip-teardown-$fault.log" 2>&1
-            rc=$?
-            set -e
-            test "$rc" = 1
-            if [ "$fault" = exit ]; then
-              grep -Fq "nginx shutdown status" "$PWD/.build/gzip-teardown-$fault.log"
-            else
-              grep -Fq "sanitizer diagnostics" "$PWD/.build/gzip-teardown-$fault.log"
-            fi
-          done
-          python3 ci/tests/test_compressed_body.py --nginx "$binary" \
-            "${module[@]}" --output "$PWD/.build/gzip-restored"
-
-      - name: Check native PHP execution boundaries
-        if: matrix.mode == 'debug'
-        env:
-          MATRIX_FLAVOR: ${{ matrix.flavor }}
-          MATRIX_MODE: ${{ matrix.mode }}
-        run: |
-          build="$PWD/.build/${MATRIX_FLAVOR}-${VER}-${MATRIX_MODE}/objs"
-          binary="$build/nginx"
-          [ -x "$binary" ] || binary="$build/angie"
-          python3 ci/tests/test_php_boundary.py --nginx "$binary" \
-            --output "$PWD/.build/php-boundary"
-
-      - name: Check final FastCGI handoff
-        if: matrix.mode == 'debug'
-        env:
-          MATRIX_FLAVOR: ${{ matrix.flavor }}
-          MATRIX_MODE: ${{ matrix.mode }}
-        run: |
-          build="$PWD/.build/${MATRIX_FLAVOR}-${VER}-${MATRIX_MODE}/objs"
-          binary="$build/nginx"
-          [ -x "$binary" ] || binary="$build/angie"
-          module=()
-          if [ -f "$build/ngx_http_shield_module.so" ]; then
-            module=(--module "$build/ngx_http_shield_module.so")
-          fi
-          python3 ci/tests/test_final_handoff.py --nginx "$binary" \
-            "${module[@]}" --output "$PWD/.build/final-handoff"
-          if python3 ci/tests/test_final_handoff.py --disable-enforcement \
-            ProtocolTests.test_final_generated_privileged_value_is_blocked \
-            > "$PWD/.build/final-handoff-negative.log" 2>&1; then
-            echo "disabled final-handoff enforcement passed the blocking oracle" >&2
-            exit 1
-          fi
-          grep -F "FAILED (failures=1)" "$PWD/.build/final-handoff-negative.log"
-          grep -F "403 Forbidden" "$PWD/.build/final-handoff-negative.log"
-
-      - name: Check private filesystem destinations
-        if: matrix.mode == 'debug'
-        env:
-          MATRIX_FLAVOR: ${{ matrix.flavor }}
-        run: |
-          build="$PWD/.build/${MATRIX_FLAVOR}-${VER}-debug/objs"
-          binary="$build/nginx"
-          [ -x "$binary" ] || binary="$build/angie"
-          evidence="$RUNNER_TEMP/private-destinations"
-          mkdir -p "$evidence"
-          container="shield-private-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${MATRIX_FLAVOR}"
-          cleanup() {
-            if [ -s "$evidence/container.id" ]; then
-              docker rm -f "$(cat "$evidence/container.id")" >/dev/null 2>&1 || true
-            fi
-          }
-          trap cleanup EXIT
-          docker run --rm -i --name "$container" --label "myguard.run=$container" \
-            --cidfile "$evidence/container.id" \
-            -v "$PWD:/work:ro" -v "$evidence:/evidence" -w /work \
-            -e "TEST_BINARY=/work/${binary#"$PWD"/}" \
-            -e "HOST_UID=$(id -u)" -e "HOST_GID=$(id -g)" \
-            eilandert/goldenimage:ci bash -s <<'CHECK'
-          set -euo pipefail
-          trap 'chown -hR "$HOST_UID:$HOST_GID" /evidence' EXIT
-          permissions_status=0
-          {
-            python3 ci/tests/test_private_destinations.py --nginx "$TEST_BINARY" \
-              --output /evidence/permissions-red --disable-permissions \
-              -k test_private -v || permissions_status=$?
-          } > /evidence/permissions-red.log 2>&1
-          cat /evidence/permissions-red.log
-          test "$permissions_status" -eq 1
-          grep -Fx 'FAILED (failures=12)' /evidence/permissions-red.log
-          oracle_status=0
-          {
-            python3 ci/tests/test_private_destinations.py --nginx "$TEST_BINARY" \
-              --output /evidence/oracle-red --wrong-public-oracle \
-              -k test_public -v || oracle_status=$?
-          } > /evidence/oracle-red.log 2>&1
-          cat /evidence/oracle-red.log
-          test "$oracle_status" -eq 1
-          grep -Fx 'FAILED (failures=11)' /evidence/oracle-red.log
-          python3 ci/tests/test_private_destinations.py --nginx "$TEST_BINARY" \
-            --output /evidence/restored -v
-          CHECK
-
-      - name: Preserve private destination evidence
-        if: always() && matrix.mode == 'debug'
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        with:
-          name: private-destinations-${{ matrix.flavor }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/private-destinations
-          retention-days: 14
-
-  coverage:
-    name: C line coverage
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      TEST_BASE_PORT: '19320'
-    steps:
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-          # Scan-core replay also reads the immutable baseline revision.
-          fetch-depth: 0
-          submodules: true
-      - name: Load version pins
-        run: bash .github/scripts/load-versions.sh
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential curl libpcre2-dev zlib1g-dev lcov \
-            cpanminus libio-socket-ssl-perl
-          # Pin Test::Nginx to an exact version + SHA-256 (S27-10 / audit
-          # F7): an unpinned `cpanm Test::Nginx` runs install code from whatever
-          # CPAN serves, as root. Keep in lockstep with ci-deep.yml.
-          TEST_NGINX_SHA256="8b47ac9d3489ab2289cb2d8bbdbf059878b8fef222b6fe74ad6148e1a280a6dc"
-          TEST_NGINX_URL="https://cpan.metacpan.org/authors/id/A/AG/AGENT/Test-Nginx-0.32.tar.gz"
-          tgz="$(mktemp --suffix=.tar.gz)"
-          curl -fsSL "$TEST_NGINX_URL" -o "$tgz"
-          echo "${TEST_NGINX_SHA256}  ${tgz}" | sha256sum -c -
-          sudo cpanm --notest --quiet "$tgz"
-
-      # gcov-instrumented static build so the module TU is measured while the
-      # Test::Nginx suite drives every attack/config path through the very
-      # server binary that carries the counters.
-      # TEST_HARNESS=1 so the coverage build carries the probe endpoint and the
-      # slab fault injector. Without it the prober cannot run, and the
-      # alloc-failure paths whose LCOV_EXCL markers were removed would count as
-      # uncovered and drag the run under the floor.
-      - name: Build with coverage instrumentation
-        run: TEST_HARNESS=1 bash ci/tools/ci-build.sh nginx "$NGINX_VERSION" coverage
-
-      # Runs BEFORE the first step that binds the band -- `prove` below, not
-      # just the runtime suite. Fails if the band reaches the kernel ephemeral
-      # range or is already occupied by a leftover server, either of which
-      # would otherwise surface inside a suite as a bind error or a timeout
-      # with no cause attached.
-      - name: Verify this job's port band is free
-        run: bash ci/tools/max-port.sh "$TEST_BASE_PORT"
-
-      - name: Run ci/t/ (populates .gcda counters)
-        env:
-          TEST_NGINX_BINARY: ${{ github.workspace }}/.build/nginx-${{ env.NGINX_VERSION }}-coverage/objs/nginx
-          TEST_NGINX_TIMEOUT: "30"
-          TEST_NGINX_SERVROOT: ${{ github.workspace }}/ci/t/servroot
-          TEST_NGINX_PORT: ${{ env.TEST_BASE_PORT }}
-        run: prove ci/t/
-
-      # The prober reaches paths ci/t/ structurally cannot: the slab-exhaustion
-      # branch in ban_record (via armed allocation failure) and per-peer ban
-      # behaviour (via bound source addresses out of 127.0.0.0/8).
-      - name: Build the prober
-        run: bash ci/t/harness/ci/prober/build.sh
-
-      - name: Run prober rules (adds fault-injection coverage)
-        env:
-          NGX_BUILD_MODE: coverage
-        run: bash ci/t/prober/run.sh nginx "$NGINX_VERSION"
-
-      - name: Check metric counters and slab pressure with coverage
-        run: |
-          python3 ci/tests/test_metrics_counters.py \
-            --nginx "$PWD/.build/nginx-${NGINX_VERSION}-coverage/objs/nginx" \
-            --output "$PWD/.build/metrics-counters-coverage"
-          python3 ci/tests/test_cve_controls.py \
-            --nginx "$PWD/.build/nginx-${NGINX_VERSION}-coverage/objs/nginx" \
-            --output "$PWD/.build/cve-controls-coverage"
-          python3 ci/tests/test_allowlist.py \
-            --nginx "$PWD/.build/nginx-${NGINX_VERSION}-coverage/objs/nginx" \
-            --output "$PWD/.build/allowlist-coverage"
-          EXTRA_CFLAGS=--coverage bash ci/t/run-allowlist-unit.sh \
-            "$PWD/.build/nginx-${NGINX_VERSION}-coverage"
-
-      # The ban state engine's multi-node / eviction / window-slide / expiry
-      # paths are unreachable from Test::Nginx (single loopback client, no clock
-      # control). Build+run the direct-call harness under gcov too so those lines
-      # are genuinely covered rather than LCOV_EXCL'd away. Its .gcda lands next
-      # to ci/t/ban_unit.c and is captured alongside the module's below.
-      - name: Build and run ban unit harness (gcov)
-        env:
-          EXTRA_CFLAGS: "--coverage -fprofile-arcs -ftest-coverage"
-          NGX_BUILD_MODE: coverage
-        run: bash ci/t/run-ban-unit.sh
-
-      # ci/tests/unit's own gcda: the boundary/skip-mask/case-folding values
-      # ci/t and the prober cannot state as exact assertions (see
-      # ci/tests/unit/run.sh's header). Its .gcda lands next to test_scan.c
-      # and is captured below alongside ban_unit's.
-      - name: Build and run scan-core unit tests (gcov)
-        env:
-          COVERAGE: 1
-          NGX_BUILD_MODE: coverage
-        run: bash ci/tests/unit/run.sh
-
-      - name: Cover gzip decoding and original body forwarding
-        run: |
-          EXTRA_CFLAGS="--coverage" bash ci/t/run-gzip-unit.sh
-          python3 ci/tests/test_compressed_body.py \
-            --nginx "$PWD/.build/nginx-${NGINX_VERSION}-coverage/objs/nginx" \
-            --output "$PWD/.build/gzip-coverage"
-
-      # Harvest coverage for our translation unit only; upstream nginx .gcda is
-      # captured (core is instrumented too) but discarded by the --extract filter.
-      # Three --directory args: the module TU built into nginx, the ban harness's
-      # object under ci/t/, and the scan-core harness's object under
-      # ci/tests/unit/.
-      - name: Collect and gate module coverage
-        run: |
-          set -o pipefail
-          bash ci/tools/coverage.sh 2>&1 | tee coverage-report.txt
-
-      - name: Preserve module coverage diagnostics
-        if: always()
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        with:
-          name: module-coverage-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            cov.info
-            cov-mod.info
-            coverage-report.txt
-          retention-days: 14
-
-  runtime-tests:
-    name: Runtime (live server)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      TEST_BASE_PORT: '19520'
-    steps:
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-          submodules: true
-
-      - name: Load version pins
-        run: bash .github/scripts/load-versions.sh
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential libpcre2-dev zlib1g-dev
-
-      - name: Build dynamic module
-        run: bash ci/tools/ci-build.sh nginx "$NGINX_VERSION"
-
-      # Runs BEFORE the first step that binds the band -- the driver below,
-      # not merely a wrapper around it. Fails if the band reaches the kernel
-      # ephemeral range or is already occupied by a leftover server, either of
-      # which would otherwise surface inside the driver as a bind error or a
-      # timeout with no cause attached.
-      - name: Verify this job's port band is free
-        run: bash ci/tools/max-port.sh "$TEST_BASE_PORT"
-
-      # ci/t/*.t drives the request path one request at a time via
-      # Test::Nginx; this covers the shapes that need a live server driven
-      # from outside that harness -- concurrency, chunked body reassembly and
-      # reload-under-load. See ci/tools/test_runtime.py's own docstring.
-      - name: Run ci/tools/test_runtime.py
+      # What Test::Nginx cannot express: concurrency, chunk seams, reload under load.
+      - name: Runtime suite
         run: |
           python3 ci/tools/test_runtime.py \
-            --nginx "$GITHUB_WORKSPACE/.build/nginx-${NGINX_VERSION}-debug/objs/nginx" \
-            --module "$GITHUB_WORKSPACE/.build/nginx-${NGINX_VERSION}-debug/objs/ngx_http_shield_module.so" \
+            --nginx "$BUILD/objs/$FLAVOR" \
+            --module "$BUILD/objs/ngx_http_shield_module.so" \
             --port "$TEST_BASE_PORT" -v
 
-      - name: Run pinned scraper compatibility matrix
+      # Six collectors from pinned images scrape a live status endpoint.
+      - name: Scrapers read the metrics
         run: |
           python3 ci/tools/scraper_matrix.py \
-            --nginx "$GITHUB_WORKSPACE/.build/nginx-${NGINX_VERSION}-debug/objs/nginx" \
-            --module "$GITHUB_WORKSPACE/.build/nginx-${NGINX_VERSION}-debug/objs/ngx_http_shield_module.so" \
+            --nginx "$BUILD/objs/$FLAVOR" \
+            --module "$BUILD/objs/ngx_http_shield_module.so" \
             --output "$RUNNER_TEMP/scraper-matrix"
 
-      - name: Preserve scraper compatibility evidence
+      - name: Upload the scraper evidence
         if: always()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: scraper-matrix-${{ github.run_id }}-${{ github.run_attempt }}
+          name: scraper-matrix-${{ inputs.server }}
           path: ${{ runner.temp }}/scraper-matrix
+          if-no-files-found: ignore
           retention-days: 14

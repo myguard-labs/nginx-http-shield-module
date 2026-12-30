@@ -9,8 +9,8 @@
 #
 # WHY THIS IS NOT A ONE-LINE sed
 #
-# The Semgrep pin appears as a workflow `env:` in two files and as a direct
-# `semgrep==` requirement in the local installer and lint hint. All four must
+# The Semgrep pin appears as a workflow `env:` and as a direct `semgrep==`
+# requirement in the local installer and lint hint. All three must
 # agree or local and remote checks use different rule sets. This rewrites both
 # forms and asserts that no stale pin remains, including when PyPI already
 # reports the listed version as newest.
@@ -35,8 +35,8 @@ FAILED=0
 # Package name -> the files allowed to carry its pin. Listing them rather than
 # globbing keeps a stray match in a .md or a lockfile from being rewritten.
 TOOLS=(
-    "semgrep:.github/workflows/security-scanners.yml .github/workflows/ci-deep.yml ci/linter/install-linters.sh ci/linter/lint-c.sh"
-    "zizmor:.github/workflows/build-test.yml .github/workflows/security-scanners.yml .github/workflows/ci-deep.yml ci/linter/install-linters.sh"
+    "semgrep:.github/workflows/security-scanners.yml ci/linter/install-linters.sh ci/linter/lint-c.sh"
+    "zizmor:.github/workflows/security-scanners.yml ci/linter/install-linters.sh"
     "ruff:ci/linter/install-linters.sh"
 )
 

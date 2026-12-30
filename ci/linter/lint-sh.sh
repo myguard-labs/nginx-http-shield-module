@@ -2,9 +2,8 @@
 # ci/linter/lint-sh.sh -- syntax, shellcheck, and shfmt over shell sources.
 #
 # For tracked *.sh files, bare severity (shellcheck's default, i.e. info and
-# up) and shfmt's four-space/case-indent style match build-test.yml's
-# "Validate scripts and source" step. The local gate additionally covers the
-# extensionless pre-commit hook. The shared invocations must move together.
+# up) and shfmt's four-space/case-indent style. Also covers the extensionless pre-commit
+# hook. lint.yml runs this same script.
 #
 # Usage: ci/linter/lint-sh.sh [files...]   Env: LINT_MODE=staged|all
 

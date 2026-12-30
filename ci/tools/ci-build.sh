@@ -170,9 +170,9 @@ fi
 # luck, not a contract.)
 #
 # The module is hostile-input parser code and still gets the strict treatment --
-# but scoped to its own translation unit by the "Strict module compile" step in
-# build-test.yml, which recompiles src/ with -Wshadow -Werror and friends. That
-# is the right boundary: our warnings are our problem, upstream's are not.
+# but scoped to its own translation unit by
+# ci/tools/check-module.sh, which recompiles src/ with -Wshadow -Werror and
+# friends. That is the right boundary: our warnings are our problem, upstream's are not.
 CC_OPT="-g -Wall"
 LD_OPT=""
 ADD_MODULE="--add-dynamic-module=$MODULE_DIR"

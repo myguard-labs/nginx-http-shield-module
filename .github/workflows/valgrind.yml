@@ -1,20 +1,18 @@
-# sync-sha: 01f665cea2698e395b5123d7f531b489b1002567b06b6c1e04ac32f2f91e4116
+# sync-sha: 24c83dc8bed17d2a183d206270e4e3a93a5c331e14033c1770d6e905b58cc157
 name: Valgrind
 
-# Valgrind memcheck lite soak on every PR/push — 60s memcheck of the debug
-# nginx + shield module under a mixed attack/benign request storm. The full
-# memcheck + helgrind soak (600s each) lives in ci-deep.yml (monthly cron +
-# workflow_dispatch).
-#
-# Action pin (keep in sync with build-test.yml):
-# actions/checkout@v5.1.0 -> fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+# A request storm of blocked and passed requests under Memcheck and under Helgrind.
+# Only in CI Deep; asan.yml covers memory errors on a pull request.
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 on:
-  workflow_dispatch: {}
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      soak_seconds:
+        type: number
+        required: true
 
 concurrency:
   group: valgrind-${{ github.workflow }}-${{ github.ref }}
@@ -24,13 +22,24 @@ permissions:
   contents: read
 
 jobs:
-  memcheck-lite:
-    name: Memcheck lite (60s soak)
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+  soak:
+    name: ${{ matrix.tool }}
+    runs-on: ${{ fromJSON(vars.POOL || '["ubuntu-latest"]') }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tool: Memcheck
+            switch: USE_VALGRIND
+            port: '19392'
+          - tool: Helgrind
+            switch: USE_HELGRIND
+            port: '19456'
+    env:
+      TEST_BASE_PORT: ${{ matrix.port }}
     steps:
-      - name: Checkout module
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
           submodules: true
@@ -40,16 +49,27 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y \
             build-essential curl libpcre2-dev zlib1g-dev valgrind
 
-      - name: Build debug nginx + module
-        run: bash ci/tools/ci-build.sh nginx "$NGINX_VERSION" debug
+      - name: Restore build caches
+        uses: ./.github/actions/build-cache # zizmor: ignore[self-repository] -- actionlint rejects $/ here
+        with:
+          mode: debug
+          nginx-version: ${{ env.NGINX_VERSION }}
 
-      - name: Memcheck soak (60s @ 4 conc, WITH suppressions)
+      - name: Build
+        run: bash ci/tools/ci-build.sh nginx "$NGINX_VERSION"
+
+      - name: The ports are free
+        run: bash ci/tools/max-port.sh "$TEST_BASE_PORT"
+
+      - name: Request storm under ${{ matrix.tool }}
         env:
-          USE_VALGRIND: "1"
+          SWITCH: ${{ matrix.switch }}
+          SECONDS_TO_SOAK: ${{ inputs.soak_seconds }}
+          SOAK_PORT: ${{ env.TEST_BASE_PORT }}
         run: |
-          bash ci/tools/soak.sh \
-            "$GITHUB_WORKSPACE/.build/nginx-${NGINX_VERSION}-debug/objs/nginx" 60 4
+          env "$SWITCH=1" bash ci/tools/soak.sh \
+            ".build/nginx-$NGINX_VERSION-debug/objs/nginx" "$SECONDS_TO_SOAK" 4

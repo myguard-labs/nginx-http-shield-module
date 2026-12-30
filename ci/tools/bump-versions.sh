@@ -46,6 +46,17 @@ export GITHUB_TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 CHANGED=0
 VERSIONS_FILE=".github/versions.env"
 
+# The commands in the documentation name the pinned nginx, and
+# ci/tests/test_documented_build_paths.py refuses an old one.
+DOCUMENTED=(README.md ci/scrapers.md ci/t/prober/run.sh)
+move_documented() { # move_documented OLD VERSIONS_FILE ROOT
+    local new
+    new="$(sed -n 's/^NGINX_VERSION=//p' "$2")"
+    if [ -n "$1" ] && [ -n "$new" ] && [ "$1" != "$new" ]; then
+        (cd "$3" && sed -i "s/\\b${1//./\\.}\\b/$new/g" "${DOCUMENTED[@]}")
+    fi
+}
+
 # --- version + sha256 pins -------------------------------------------------
 if [ "$DRY_RUN" = 0 ]; then
     # Tolerate a missing file: compute-versions.sh creates it from scratch, so
@@ -55,6 +66,7 @@ if [ "$DRY_RUN" = 0 ]; then
     inventory_before="$(cat ci/dependency-inventory.json 2>/dev/null || true)"
     bash .github/scripts/compute-versions.sh
     python3 ci/tools/sync-source-inventory.py
+    move_documented "$(sed -n 's/^NGINX_VERSION=//p' <<<"$before")" "$VERSIONS_FILE" .
     if [ "$before" != "$(cat "$VERSIONS_FILE")" ]; then
         echo "--- versions.env changed ---"
         git --no-pager diff -- "$VERSIONS_FILE" || true
@@ -84,6 +96,14 @@ else
         echo "(dry-run: versions.env would change as shown above)"
         CHANGED=1
     fi
+    for f in "${DOCUMENTED[@]}"; do
+        mkdir -p "$scratch/$(dirname "$f")"
+        cp "$f" "$scratch/$f"
+    done
+    move_documented "$(sed -n 's/^NGINX_VERSION=//p' "$VERSIONS_FILE")" "$scratch/$VERSIONS_FILE" "$scratch"
+    for f in "${DOCUMENTED[@]}"; do
+        diff -u "$f" "$scratch/$f" || CHANGED=1
+    done
     if ! diff -u ci/dependency-inventory.json "$scratch/ci/dependency-inventory.json"; then
         echo "(dry-run: dependency inventory would change as shown above)"
         CHANGED=1

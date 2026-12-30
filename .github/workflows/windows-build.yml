@@ -1,12 +1,15 @@
-# sync-sha: 6a3543c28ef7388bb290056848f884663e268a4c61f41f0b64cb7582897eb439
+# sync-sha: 82758daf553e18ea8224bb7e7fe50bcf82dad6541af9ecc6d28882754fcd95e6
 name: Windows build
+
+# The two supported Windows builds, each with a running server: static with MSVC,
+# dynamic with MinGW-w64. Only in CI Deep. nginx needs the PCRE2 and zlib sources
+# there; ci/dependency-inventory.json has the same versions.
 
 on:
   workflow_call: {}
-  workflow_dispatch: {}
 
 concurrency:
-  group: windows-build-${{ github.ref }}
+  group: windows-build-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -23,6 +26,8 @@ jobs:
     name: MSVC x64 static build and runtime
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      TEST_BASE_PORT: '19520'
     steps:
       - name: Checkout module
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -123,66 +128,10 @@ jobs:
         run: |
           call "%VCVARS%" || exit /b 1
           nmake -f objs/Makefile || exit /b 1
-      - name: Verify static registration and directives
+      - name: Verify registration, directives and request filtering
         shell: pwsh
         working-directory: nginx-${{ env.NGINX_VERSION }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if (-not (Test-Path objs\nginx.exe)) { throw 'nginx.exe missing' }
-          if (-not (Test-Path objs\addon\src\ngx_http_shield_module.obj)) { throw 'module object missing' }
-          $modules = Get-Content objs\ngx_modules.c -Raw
-          if ($modules -notmatch 'ngx_http_shield_module') {
-            throw 'module absent from static module table'
-          }
-          New-Item -ItemType Directory -Force -Path conf, logs, temp, html | Out-Null
-          function Write-Conf([string]$directive) {
-            @('events { worker_connections 64; }', 'http {', ' server {',
-              '  listen 127.0.0.1:18099;', '  location / {',
-              "   $directive", '  }', ' }', '}') |
-              Set-Content -Encoding ascii conf/nginx.conf
-          }
-          function Test-Config {
-            $old = $ErrorActionPreference
-            $ErrorActionPreference = 'Continue'
-            try { & .\objs\nginx.exe -p . -c conf/nginx.conf -t 2>&1 | Out-String | Write-Host; return $LASTEXITCODE }
-            finally { $ErrorActionPreference = $old }
-          }
-          Write-Conf 'shield block;'
-          if ((Test-Config) -ne 0) { throw 'valid shield directive rejected' }
-          Write-Conf 'shield_NOT_A_DIRECTIVE on;'
-          if ((Test-Config) -eq 0) { throw 'bogus directive accepted' }
-          exit 0
-      - name: Runtime request filtering
-        shell: pwsh
-        working-directory: nginx-${{ env.NGINX_VERSION }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          'ok' | Set-Content -Encoding ascii html/index.html
-          @('events { worker_connections 64; }', 'http {', ' server {',
-            '  listen 127.0.0.1:18099;',
-            '  location / { shield block; root html; }', ' }', '}') |
-            Set-Content -Encoding ascii conf/nginx.conf
-          $nginx = Start-Process -FilePath .\objs\nginx.exe `
-            -ArgumentList '-p', '.', '-c', 'conf/nginx.conf' -PassThru
-          try {
-            $client = [System.Net.Http.HttpClient]::new()
-            $ready = $false
-            foreach ($attempt in 1..30) {
-              try {
-                $response = $client.GetAsync('http://127.0.0.1:18099/').Result
-                if ([int]$response.StatusCode -eq 200) { $ready = $true; break }
-              } catch {}
-              Start-Sleep -Milliseconds 200
-            }
-            if (-not $ready) { throw 'nginx did not become ready' }
-            $attack = $client.GetAsync(
-              'http://127.0.0.1:18099/?q=%27%20or%201%3D1--').Result
-            $status = [int]$attack.StatusCode
-            if ($status -ne 403) { throw "attack request returned $status, want 403" }
-          } finally {
-            & .\objs\nginx.exe -p . -c conf/nginx.conf -s stop
-            $nginx.WaitForExit(5000) | Out-Null
-          }
+        run: ../ci/tools/verify-windows-msvc.ps1
       - name: Dump diagnostics on failure
         if: failure()
         shell: pwsh
@@ -196,6 +145,8 @@ jobs:
     name: MinGW-w64 x64 dynamic build and runtime
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      TEST_BASE_PORT: '19584'
     steps:
       - name: Checkout module
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -250,39 +201,10 @@ jobs:
         run: |
           set -euo pipefail
           make
-      - name: Verify dynamic module, directives, and runtime
+      - name: Verify module, directives and request filtering
         shell: msys2 {0}
         working-directory: nginx-${{ env.NGINX_VERSION }}
-        run: |
-          set -euo pipefail
-          test -f objs/nginx.exe
-          test -f objs/ngx_http_shield_module.so
-          mkdir -p conf logs temp html
-          printf 'ok\n' > html/index.html
-          write_conf() {
-            cat > conf/nginx.conf <<EOF
-          load_module objs/ngx_http_shield_module.so;
-          events { worker_connections 64; }
-          http { server { listen 127.0.0.1:18100; location / { $1 } } }
-          EOF
-          }
-          write_conf 'shield block; root html;'
-          ./objs/nginx.exe -p . -c conf/nginx.conf -t
-          write_conf 'shield_NOT_A_DIRECTIVE on;'
-          if ./objs/nginx.exe -p . -c conf/nginx.conf -t 2>&1; then
-            echo 'negative control passed: bogus directive accepted'; exit 1
-          fi
-          write_conf 'shield block; root html;'
-          ./objs/nginx.exe -p . -c conf/nginx.conf &
-          nginx_pid=$!
-          trap './objs/nginx.exe -p . -c conf/nginx.conf -s stop || true; wait "$nginx_pid" || true' EXIT
-          for attempt in $(seq 1 30); do
-            [ "$(curl.exe -s -o NUL -w '%{http_code}' http://127.0.0.1:18100/)" = 200 ] && break
-            sleep 0.2
-          done
-          [ "$(curl.exe -s -o NUL -w '%{http_code}' http://127.0.0.1:18100/)" = 200 ]
-          code=$(curl.exe -s -o NUL -w '%{http_code}' 'http://127.0.0.1:18100/?q=%27%20or%201%3D1--')
-          [ "$code" = 403 ] || { echo "attack request returned $code, want 403"; exit 1; }
+        run: bash ../ci/tools/verify-windows-mingw.sh
       - name: Dump diagnostics on failure
         if: failure()
         shell: msys2 {0}

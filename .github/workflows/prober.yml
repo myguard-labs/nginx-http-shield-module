@@ -1,0 +1,90 @@
+# sync-sha: 39ce57d37df5a0506ca0e26caab79ec12f53f0ea7bd82dd0ed8e986f4aa66fd4
+name: Prober
+
+# The tests that need the test harness (`shield_probe`) compiled into the module:
+# injected allocation failures, exact counters, many client addresses. The prober
+# reads no version banner, so it also covers angie. CI calls this for nginx
+# mainline, as a debug and as a sanitizer build; CI Deep adds angie.
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+on:
+  workflow_call:
+    inputs:
+      server:
+        description: "A key of .github/versions.env: NGINX_VERSION, NGINX_STABLE or ANGIE_VERSION"
+        type: string
+        default: NGINX_VERSION
+      mode:
+        description: debug or asan
+        type: string
+        default: debug
+
+concurrency:
+  group: prober-${{ github.workflow }}-${{ github.ref }}-${{ inputs.server }}-${{ inputs.mode }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  prober:
+    name: Prober (${{ inputs.server }}, ${{ inputs.mode }})
+    runs-on: ubuntu-latest # hosted: pull requests reach this job
+    timeout-minutes: 25
+    env:
+      NGX_BUILD_MODE: ${{ inputs.mode }}
+      ASAN_OPTIONS: halt_on_error=1:abort_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          submodules: true # the prober itself is in ci/t/harness
+
+      - name: Load version pins
+        run: bash .github/scripts/load-versions.sh
+
+      - name: Select the server
+        env:
+          SERVER: ${{ inputs.server }}
+        run: ci/tools/select-server.sh "$SERVER" "$NGX_BUILD_MODE"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y \
+            build-essential curl libpcre2-dev zlib1g-dev
+
+      # No build cache: its key does not know TEST_HARNESS, so this tree would end
+      # up in the job that tests the packaged build.
+      - name: Build the server with the test harness, and the prober
+        env:
+          SAN: ${{ inputs.mode == 'asan' && '1' || '0' }}
+        run: |
+          TEST_HARNESS=1 bash ci/tools/ci-build.sh "$FLAVOR" "$VERSION" "$NGX_BUILD_MODE"
+          bash ci/t/harness/ci/prober/build.sh
+
+      - name: Prober rules
+        run: bash ci/t/prober/run.sh "$FLAVOR" "$VERSION"
+
+      - name: Stats zone, counters, CVE controls, allowlist, gzip
+        run: ci/tools/live-checks.sh "$BUILD" stats-zone counters gzip gzip-controls
+
+      - name: PHP boundary and FastCGI handoff
+        if: inputs.mode == 'debug'
+        run: ci/tools/live-checks.sh "$BUILD" php handoff
+
+      - name: Private destinations
+        if: inputs.mode == 'debug'
+        run: ci/tools/private-destinations.sh "$BUILD" "$RUNNER_TEMP/private-destinations"
+
+      - name: Upload the private destinations evidence
+        if: ${{ always() && inputs.mode == 'debug' }}
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: private-destinations-${{ inputs.server }}
+          path: ${{ runner.temp }}/private-destinations
+          if-no-files-found: ignore
+          retention-days: 14

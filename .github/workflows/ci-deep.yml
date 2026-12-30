@@ -1,503 +1,233 @@
-# sync-sha: 6afbd63b81df7ae4a44d0341e1ad3f578346a15d1a4563195599c9cb4e790e18
+# sync-sha: 3ad465701803d90091b61d3de679cb935158366127aa94ca6cab648628d789ae
 name: CI Deep
 
-# Exhaustive dynamic analysis — monthly cron + on-demand only, NEVER on PR.
-# The PR-time gates live in standalone workflows: fuzzing.yml (fast fuzz
-# regression), valgrind.yml (memcheck lite soak) and security-scanners.yml
-# (scanners) — this file stays the exhaustive monthly + dispatch run.
+# Everything that is too slow for a pull request, or that does not depend on the
+# change: all supported servers, 32-bit, soaks under ASan, Memcheck and Helgrind,
+# hours of fuzzing, CodeQL, coverage, Windows, and the advisories against the pinned
+# versions. Monthly, and by hand on a branch before a release or a risky merge:
 #
-# RUNNER TRUST BOUNDARY: this is the ONLY workflow allowed on the self-hosted
-# builder02 runner, because it is never triggered by `pull_request` — schedule
-# and workflow_dispatch both run repository-owner-approved code from a branch.
-# Every PR-triggered workflow MUST run on a GitHub-hosted runner: this is a
-# public repository, so a fork PR would otherwise execute attacker-controlled
-# repository scripts (ci/tools/ci-build.sh, ci/fuzz/build.sh, ci/tools/soak.sh) on the
-# build host. See GitHub's guidance on self-hosted runners and public repos:
-# https://docs.github.com/en/actions/reference/security/secure-use
+#   gh workflow run ci-deep.yml --ref BRANCH -f part=fuzz -f fuzz_seconds=600
 #
-# Jobs: build-flavors · fuzz (long, scan target) · memcheck soak · helgrind
-# soak · scanners.
-#   * build-flavors builds nginx mainline, nginx stable and angie. nginx
-#     mainline and stable additionally run ci/t/; angie is build-only HERE and runs
-#     a module-load smoke test instead (stock Test::Nginx cannot drive it — see
-#     the job's own comment). Note the PR prober (build-test.yml) DOES exercise
-#     angie functionally via the harness, so "build-only" is specific to this
-#     Test::Nginx-driven job, not angie coverage overall. The README claims angie support and
-#     ci/tools/ci-build.sh has always accepted the flavor, but every other job pins
-#     ONE mainline version — nothing actually built angie or nginx stable until
-#     this job. It is here (monthly) rather than in the PR gate because it is
-#     three full server builds; a break in stable/angie is not worth blocking
-#     every PR on.
-#   * memcheck AND helgrind run via ci/tools/soak.sh (USE_VALGRIND / USE_HELGRIND),
-#     which passes --suppressions=ci/tools/valgrind.supp and --error-exitcode=99.
-#
-# Action pins (keep in sync with build-test.yml):
-# actions/checkout@v5.1.0        -> fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-# actions/upload-artifact@v5.0.0 -> 330a01c490aca151604b8cf639adc76d48f6c5d4
+# The jobs call the same files as CI, with larger settings. A run of every part ends
+# with a green "Complete run".
+
+run-name: "CI Deep (${{ inputs.part || 'all' }})"
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  # Pinned so a scanner release cannot silently change the gate.
-  SEMGREP_VERSION: "1.185.0"
-  ZIZMOR_VERSION: "1.32.0"
 
 on:
   schedule:
-    # Monthly, day 6 @ 03:30 UTC — staggered from codeql.yml (day 4).
     - cron: "30 3 6 * *"
   workflow_dispatch:
     inputs:
+      part:
+        description: Run only one part; such a run is not a complete one
+        type: choice
+        default: all
+        options:
+          - all
+          - build-test
+          - prober
+          - asan
+          - valgrind
+          - fuzz
+          - codeql
+          - security-scanners
+          - coverage
+          - windows
       fuzz_seconds:
-        description: "Fuzz duration (seconds)"
-        required: false
-        default: "3600"
+        description: How long to fuzz each target
+        type: number
+        default: 14400
+      soak_seconds:
+        description: How long each request storm lasts
+        type: number
+        default: 600
 
 concurrency:
-  group: ci-deep-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer run must not cancel hours of fuzzing.
+  group: ci-deep-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  build-flavors:
-    name: Build & Test::Nginx (${{ matrix.label }})
-    runs-on: [self-hosted, builder02, lxc]
-    timeout-minutes: 30
-    env:
-      TEST_BASE_PORT: '19400'
+  build-test:
+    name: Build&Test
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'build-test' }}
     strategy:
       fail-fast: false
-      # The three matrix cells share the four-slot self-hosted budget with the
-      # independent fuzz, Memcheck and Helgrind lanes.
-      max-parallel: 1
+      matrix:
+        server: [NGINX_VERSION, NGINX_STABLE, ANGIE_VERSION]
+    uses: $/.github/workflows/build-test.yml
+    with:
+      server: ${{ matrix.server }}
+      full: true
+
+  prober:
+    name: Prober
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'prober' }}
+    strategy:
+      fail-fast: false
       matrix:
         include:
-          - flavor: nginx
-            version_key: NGINX_VERSION
-            label: mainline
-          - flavor: nginx
-            version_key: NGINX_STABLE
-            label: stable
-          - flavor: angie
-            version_key: ANGIE_VERSION
-            label: angie
-    steps:
-      - name: Checkout module
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-          submodules: true
-
-      - name: Load version pins
-        run: bash .github/scripts/load-versions.sh
-
-      # A matrix is expanded before any step runs, so load-versions.sh cannot
-      # feed it. Each cell therefore names the versions.env KEY it wants, and
-      # this step dereferences it now that load-versions.sh has put the pins
-      # into $GITHUB_ENV. Goes through a step env var rather than straight
-      # into the run block: an inline ${{ }} is substituted into the script
-      # text before the shell ever sees it, which is the template-injection
-      # shape zizmor fails the Validation job on.
-      - name: Resolve version
-        env:
-          # Computed env index is intentional: version_key picks which
-          # pinned-version var applies to this matrix leg. Both keys and
-          # values come from the matrix `include:` above, not from any
-          # external input.
-          RESOLVED_VERSION: ${{ env[matrix.version_key] }} # zizmor: ignore[obfuscation]
-          MATRIX_VERSION_KEY: ${{ matrix.version_key }}
-        run: |
-          if [ -z "$RESOLVED_VERSION" ]; then
-            echo "::error::${MATRIX_VERSION_KEY} is not set in .github/versions.env"
-            exit 1
-          fi
-          echo "VER=$RESOLVED_VERSION" >> "$GITHUB_ENV"
-
-      - name: Install build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential curl libpcre2-dev zlib1g-dev \
-            cpanminus libio-socket-ssl-perl
-
-      # Pin Test::Nginx to an exact version + SHA-256 and install from the
-      # verified tarball. This job runs cpanm as root on a self-hosted builder;
-      # an unpinned `cpanm Test::Nginx` would run install code from whatever the
-      # latest (or a compromised) CPAN release happens to be, as root (S27-10).
-      # Bump TEST_NGINX_VERSION + TEST_NGINX_SHA256 together when upgrading.
-      - name: Install pinned + verified Test::Nginx
-        env:
-          TEST_NGINX_VERSION: "0.32"
-          TEST_NGINX_SHA256: "8b47ac9d3489ab2289cb2d8bbdbf059878b8fef222b6fe74ad6148e1a280a6dc"
-          TEST_NGINX_URL: "https://cpan.metacpan.org/authors/id/A/AG/AGENT/Test-Nginx-0.32.tar.gz"
-        run: |
-          set -euo pipefail
-          tgz="$(mktemp --suffix=.tar.gz)"
-          curl -fsSL "$TEST_NGINX_URL" -o "$tgz"
-          echo "${TEST_NGINX_SHA256}  ${tgz}" | sha256sum -c -
-          sudo cpanm --notest --quiet "$tgz"
-
-      - name: Build server and dynamic module
-        env:
-          MATRIX_FLAVOR: ${{ matrix.flavor }}
-        run: |
-          bash ci/tools/ci-build.sh "$MATRIX_FLAVOR" "$VER"
-          build=".build/${MATRIX_FLAVOR}-${VER}-debug/objs"
-          test -f "$build/ngx_http_shield_module.so"
-          # angie names its binary objs/angie; nginx names it objs/nginx.
-          test -f "$build/${MATRIX_FLAVOR}"
-
-      # angie is build-only, deliberately. Stock Test::Nginx::Socket probes the
-      # server with -V and requires "nginx version: .../<x>.<y>" (Util.pm:1365);
-      # angie reports "Angie version: Angie/1.12.0" and the harness bails out
-      # before the first test. Running ci/t/ on angie therefore needs a harness
-      # shim, not a config tweak -- until someone writes it, asserting that the
-      # module COMPILES and LINKS against angie is the honest gate. That alone
-      # has value: it is what caught -Wshadow leaking into angie's core.
-      # Runs BEFORE the first step that binds the band -- `prove` below, not
-      # just the runtime suite. Fails if the band reaches the kernel ephemeral
-      # range or is already occupied by a leftover server, either of which
-      # would otherwise surface inside a suite as a bind error or a timeout
-      # with no cause attached. Matters more here than on the hosted runners:
-      # builder02 is persistent and self-hosted, so a server left over from a
-      # prior matrix leg or a prior run would otherwise squat the port and this
-      # suite would silently test the OLD binary.
-      - name: Verify this job's port band is free
-        if: matrix.flavor == 'nginx'
-        run: bash ci/tools/max-port.sh "$TEST_BASE_PORT"
-
-      - name: Run ci/t/
-        if: matrix.flavor == 'nginx'
-        env:
-          TEST_NGINX_BINARY: ${{ github.workspace }}/.build/${{ matrix.flavor }}-${{ env.VER }}-debug/objs/nginx
-          TEST_NGINX_LOAD_MODULES: ${{ github.workspace }}/.build/${{ matrix.flavor }}-${{ env.VER }}-debug/objs/ngx_http_shield_module.so
-          # Must be 20, not the ~2s Test::Nginx::Socket default — see the
-          # identical setting in build-test.yml.
-          TEST_NGINX_TIMEOUT: "20"
-          # Test::Nginx defaults this to $CWD/t/servroot, which no longer
-          # exists now that the suite lives under ci/t/.
-          TEST_NGINX_SERVROOT: ${{ github.workspace }}/ci/t/servroot
-          TEST_NGINX_PORT: ${{ env.TEST_BASE_PORT }}
-        run: prove ci/t/
-
-      - name: Load the module (angie build-only smoke check)
-        if: matrix.flavor == 'angie'
-        env:
-          MATRIX_FLAVOR: ${{ matrix.flavor }}
-        run: |
-          set -euo pipefail
-          build="$PWD/.build/${MATRIX_FLAVOR}-${VER}-debug"
-          tp="$RUNNER_TEMP/angie-smoke"
-          mkdir -p "$tp/logs"
-          cat > "$tp/nginx.conf" <<EOF
-          load_module $build/objs/ngx_http_shield_module.so;
-          events {}
-          http {
-              server {
-                  listen 18095;
-                  location / { shield block; empty_gif; }
-              }
-          }
-          EOF
-          "$build/objs/angie" -t -p "$tp" -c "$tp/nginx.conf"
-          echo "OK: module loads and directives parse under angie"
+          - server: NGINX_VERSION
+            mode: debug
+          - server: NGINX_VERSION
+            mode: asan
+          - server: ANGIE_VERSION
+            mode: debug
+    uses: $/.github/workflows/prober.yml
+    with:
+      server: ${{ matrix.server }}
+      mode: ${{ matrix.mode }}
 
   fuzz:
-    name: Fuzz (scan target, long)
-    runs-on: [self-hosted, builder02, lxc]
-    timeout-minutes: 600
-    steps:
-      - name: Checkout module
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-          submodules: true
+    name: Fuzzing
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'fuzz' }}
+    uses: $/.github/workflows/fuzzing.yml
+    with:
+      # A schedule has no inputs, and a manual run passes a number as text.
+      fuzz_seconds: ${{ fromJSON(github.event_name == 'schedule' && '14400' || inputs.fuzz_seconds) }}
 
-      - name: Load version pins
-        run: bash .github/scripts/load-versions.sh
+  asan:
+    name: A/UBSan
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'asan' }}
+    uses: $/.github/workflows/asan.yml
+    with:
+      soak_seconds: ${{ fromJSON(github.event_name == 'schedule' && '600' || inputs.soak_seconds) }}
 
-      - name: Install build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential clang curl libpcre2-dev zlib1g-dev
+  valgrind:
+    name: Valgrind
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'valgrind' }}
+    uses: $/.github/workflows/valgrind.yml
+    with:
+      soak_seconds: ${{ fromJSON(github.event_name == 'schedule' && '600' || inputs.soak_seconds) }}
 
-      - name: Select fuzz duration
-        env:
-          # Never interpolate the raw input into the shell command: an arbitrary
-          # workflow_dispatch string would become runner shell syntax. Bind it to
-          # an environment variable and validate it before use.
-          EVENT_NAME: ${{ github.event_name }}
-          FUZZ_SECONDS_INPUT: ${{ inputs.fuzz_seconds }}
-        run: |
-          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
-            echo "FUZZ_SECS=14400" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          # Bounded positive integer: 60 s .. 8 h. Anything else fails the job.
-          #
-          # The glob is whole-string, so an embedded newline is already caught
-          # here as a non-digit -- $GITHUB_ENV is parsed line by line, and a
-          # value like "3600\nPATH=/tmp/evil" would otherwise write a second,
-          # attacker-chosen variable into every later step of this job.
-          case "$FUZZ_SECONDS_INPUT" in
-            "")
-              echo "FUZZ_SECS=3600" >> "$GITHUB_ENV"
-              exit 0
-              ;;
-            *[!0-9]*)
-              echo "ERROR: fuzz_seconds must be a positive integer" >&2
-              exit 1
-              ;;
-          esac
-          # The LENGTH BOUND is load-bearing, not cosmetic, and must come
-          # BEFORE the range check. `[ "$v" -lt 60 ]` does not return false on
-          # a value too large for the shell's integer type -- it ERRORS. Inside
-          # `||` that failure is consumed, so an all-digit 26-digit input made
-          # both comparisons fail rather than compare and reached $GITHUB_ENV
-          # unbounded. Five digits covers the 28800 ceiling and keeps every
-          # accepted value inside the range the next check can evaluate.
-          case "$FUZZ_SECONDS_INPUT" in
-            ??????*)
-              echo "ERROR: fuzz_seconds must be at most 5 digits" >&2
-              exit 1
-              ;;
-          esac
-          if [ "$FUZZ_SECONDS_INPUT" -lt 60 ] || [ "$FUZZ_SECONDS_INPUT" -gt 28800 ]; then
-            echo "ERROR: fuzz_seconds must be between 60 and 28800" >&2
-            exit 1
-          fi
-          echo "FUZZ_SECS=$FUZZ_SECONDS_INPUT" >> "$GITHUB_ENV"
+  codeql:
+    name: CodeQL
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'codeql' }}
+    permissions:
+      contents: read
+      security-events: write # uploads its SARIF to code scanning
+      actions: read # reads run metadata to attribute the results
+    uses: $/.github/workflows/codeql.yml
 
-      - name: Fetch + configure nginx source (fuzz build needs headers)
-        run: bash ci/tools/ci-build.sh nginx "$NGINX_VERSION"
-
-      - name: Build fuzz target
-        run: CC=clang bash ci/fuzz/build.sh
-
-      - name: Fuzz scan target
-        run: |
-          set -euo pipefail
-          cd ci/fuzz
-          echo "=== fuzz_scan (${FUZZ_SECS}s) ==="
-          set +e
-          ./fuzz_scan \
-            -max_total_time="$FUZZ_SECS" \
-            -dict=fuzz.dict \
-            -print_final_stats=1 \
-            -artifact_prefix="crash-fuzz_scan-" \
-            corpus/fuzz_scan
-          rc=$?
-          set -e
-          [ $rc -eq 0 ] || { echo "❌ fuzz_scan crash (exit $rc)"; exit 1; }
-          echo "✓ fuzz_scan: no crashes in ${FUZZ_SECS}s"
-          # Minimize + persist the merged corpus.
-          mkdir -p corpus-min/fuzz_scan
-          ./fuzz_scan -merge=1 corpus-min/fuzz_scan corpus/fuzz_scan || true
-          echo "merged: $(find corpus-min/fuzz_scan -type f | wc -l) units"
-
-      - name: Upload crash artifacts
-        if: failure()
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        with:
-          name: fuzz-deep-crashes
-          path: ${{ github.workspace }}/ci/fuzz/crash-*
-          retention-days: 30
-
-      - name: Upload minimized corpus
-        if: success()
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        with:
-          name: fuzz-corpus
-          path: ${{ github.workspace }}/ci/fuzz/corpus-min
-          retention-days: 30
-
-      - name: Notify Discord on failure
-        if: failure() && github.event_name == 'schedule'
-        env:
-          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-          DISCORD_CHANNEL_BUILDS: ${{ secrets.DISCORD_CHANNEL_BUILDS }}
-          GH_REPOSITORY: ${{ github.repository }}
-          GH_SERVER_URL: ${{ github.server_url }}
-          GH_RUN_ID: ${{ github.run_id }}
-        run: |
-          [ -n "$DISCORD_BOT_TOKEN" ] || exit 0
-          msg="🔴 ${GH_REPOSITORY} — CI Deep / fuzz FAILED. ${GH_SERVER_URL}/${GH_REPOSITORY}/actions/runs/${GH_RUN_ID}"
-          payload="$(jq -n --arg content "$msg" '{content: $content}')"
-          .github/scripts/curl-secret-header.sh \
-            Authorization Bot DISCORD_BOT_TOKEN -- -fsS -X POST \
-            -H "Content-Type: application/json" \
-            "https://discord.com/api/v10/channels/$DISCORD_CHANNEL_BUILDS/messages" \
-            -d "$payload" || true
-
-  memcheck:
-    name: Valgrind Memcheck soak
-    runs-on: [self-hosted, builder02, lxc]
-    timeout-minutes: 240
-    steps:
-      - name: Checkout module
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-          submodules: true
-      - name: Load version pins
-        run: bash .github/scripts/load-versions.sh
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential clang curl libpcre2-dev zlib1g-dev valgrind
-      - name: Build debug nginx + module
-        run: bash ci/tools/ci-build.sh nginx "$NGINX_VERSION" debug
-      - name: Memcheck soak (600s @ 4 conc, WITH suppressions)
-        env:
-          USE_VALGRIND: "1"
-        run: |
-          bash ci/tools/soak.sh \
-            "$GITHUB_WORKSPACE/.build/nginx-${NGINX_VERSION}-debug/objs/nginx" 600 4
-      - name: Notify Discord on failure
-        if: failure() && github.event_name == 'schedule'
-        env:
-          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-          DISCORD_CHANNEL_BUILDS: ${{ secrets.DISCORD_CHANNEL_BUILDS }}
-          GH_REPOSITORY: ${{ github.repository }}
-          GH_SERVER_URL: ${{ github.server_url }}
-          GH_RUN_ID: ${{ github.run_id }}
-        run: |
-          [ -n "$DISCORD_BOT_TOKEN" ] || exit 0
-          msg="🔴 ${GH_REPOSITORY} — CI Deep / memcheck FAILED. ${GH_SERVER_URL}/${GH_REPOSITORY}/actions/runs/${GH_RUN_ID}"
-          payload="$(jq -n --arg content "$msg" '{content: $content}')"
-          .github/scripts/curl-secret-header.sh \
-            Authorization Bot DISCORD_BOT_TOKEN -- -fsS -X POST \
-            -H "Content-Type: application/json" \
-            "https://discord.com/api/v10/channels/$DISCORD_CHANNEL_BUILDS/messages" \
-            -d "$payload" || true
-
-  helgrind:
-    name: Valgrind Helgrind soak
-    runs-on: [self-hosted, builder02, lxc]
-    timeout-minutes: 240
-    steps:
-      - name: Checkout module
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-          submodules: true
-      - name: Load version pins
-        run: bash .github/scripts/load-versions.sh
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential clang curl libpcre2-dev zlib1g-dev valgrind
-      - name: Build debug nginx + module
-        run: bash ci/tools/ci-build.sh nginx "$NGINX_VERSION" debug
-      - name: Helgrind soak (600s @ 4 conc, --error-exitcode=99, WITH suppressions)
-        env:
-          USE_HELGRIND: "1"
-        run: |
-          bash ci/tools/soak.sh \
-            "$GITHUB_WORKSPACE/.build/nginx-${NGINX_VERSION}-debug/objs/nginx" 600 4
-      - name: Notify Discord on failure
-        if: failure() && github.event_name == 'schedule'
-        env:
-          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-          DISCORD_CHANNEL_BUILDS: ${{ secrets.DISCORD_CHANNEL_BUILDS }}
-          GH_REPOSITORY: ${{ github.repository }}
-          GH_SERVER_URL: ${{ github.server_url }}
-          GH_RUN_ID: ${{ github.run_id }}
-        run: |
-          [ -n "$DISCORD_BOT_TOKEN" ] || exit 0
-          msg="🔴 ${GH_REPOSITORY} — CI Deep / helgrind FAILED. ${GH_SERVER_URL}/${GH_REPOSITORY}/actions/runs/${GH_RUN_ID}"
-          payload="$(jq -n --arg content "$msg" '{content: $content}')"
-          .github/scripts/curl-secret-header.sh \
-            Authorization Bot DISCORD_BOT_TOKEN -- -fsS -X POST \
-            -H "Content-Type: application/json" \
-            "https://discord.com/api/v10/channels/$DISCORD_CHANNEL_BUILDS/messages" \
-            -d "$payload" || true
-
-  scanners:
+  # Also on pull requests. Here it finds what a newer rule set says about old code.
+  security-scanners:
     name: Security scanners
-    needs: build-flavors
-    if: ${{ !cancelled() }}
-    runs-on: [self-hosted, builder02, lxc]
-    timeout-minutes: 20
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'security-scanners' }}
+    uses: $/.github/workflows/security-scanners.yml
+    with:
+      advisories: true
+
+  windows:
+    name: Windows
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'windows' }}
+    uses: $/.github/workflows/windows-build.yml
+
+  coverage:
+    name: C line coverage
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'coverage' }}
+    runs-on: ${{ fromJSON(vars.POOL || '["ubuntu-latest"]') }}
+    timeout-minutes: 60
+    env:
+      TEST_BASE_PORT: '19328'
+      NGX_BUILD_MODE: coverage
     steps:
-      - name: Checkout module
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
           submodules: true
+          fetch-depth: 0 # the unit tests also replay an older revision
+
       - name: Load version pins
         run: bash .github/scripts/load-versions.sh
+
       - name: Install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            flawfinder clang-tidy python3 python3-pip pipx curl \
-            libpcre2-dev zlib1g-dev
-          if command -v pipx >/dev/null; then
-            pipx install --quiet "semgrep==${SEMGREP_VERSION}"
-            pipx install --quiet "zizmor==${ZIZMOR_VERSION}"
-            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          else
-            pip3 install --quiet --user --break-system-packages \
-              "semgrep==${SEMGREP_VERSION}" "zizmor==${ZIZMOR_VERSION}"
-            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          fi
-      - name: Generate nginx build headers (for clang-tidy)
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y \
+            build-essential curl libpcre2-dev zlib1g-dev lcov \
+            cpanminus libio-socket-ssl-perl
+          ci/tools/install-test-nginx.sh
+
+      # TEST_HARNESS: the prober needs the probe endpoint, and without its injected
+      # allocation failures those lines count as not covered.
+      - name: Build with coverage instrumentation
         run: |
-          # Pinned to the same NGINX_VERSION the build jobs use, and verified
-          # against the digest in .github/versions.env before extraction:
-          # scraping "latest" and executing its configure script trusts
-          # whatever the origin serves at that moment.
-          set -euo pipefail
-          tarball="nginx-${NGINX_VERSION}.tar.gz"
-          bash "$GITHUB_WORKSPACE/.github/scripts/fetch-verify.sh" \
-            "https://nginx.org/download/$tarball" \
-            "$NGINX_VERSION_SHA256" \
-            "$RUNNER_TEMP/$tarball"
-          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP"
-          mv "$RUNNER_TEMP/nginx-${NGINX_VERSION}" "$RUNNER_TEMP/nginx-src"
-          cd "$RUNNER_TEMP/nginx-src"
-          CC=gcc ./configure --with-compat \
-            --add-dynamic-module="$GITHUB_WORKSPACE" > /dev/null
-      - name: flawfinder (gate on >=4)
-        run: bash ci/tools/flawfinder-gate.sh
-      - name: clang-tidy (pinned profile)
-        run: |
-          set -euo pipefail
-          N="$RUNNER_TEMP/nginx-src"
-          INCLUDES="-I$N/src/core -I$N/src/event -I$N/src/event/modules \
-            -I$N/src/os/unix -I$N/objs -I$N/src/http -I$N/src/http/modules \
-            -I$N/src/http/v2 -I$GITHUB_WORKSPACE/src -I/usr/include"
-          status=0
-          for src in "$GITHUB_WORKSPACE"/src/*.c; do
-            echo "--- clang-tidy: $(basename "$src") ---"
-            # shellcheck disable=SC2086
-            clang-tidy "$src" \
-              -- $INCLUDES 2>&1 | tee -a clang-tidy.log || status=1
-          done
-          exit "$status"
-      - name: Complete first-party Semgrep accounting
-        run: python3 ci/tools/semgrep-first-party.py --output semgrep-first-party.json
-      - name: Online workflow security scan
+          TEST_HARNESS=1 bash ci/tools/ci-build.sh nginx "$NGINX_VERSION" coverage
+          echo "BUILD=$PWD/.build/nginx-$NGINX_VERSION-coverage" >> "$GITHUB_ENV"
+
+      - name: The ports are free
+        run: bash ci/tools/max-port.sh "$TEST_BASE_PORT"
+
+      - name: Test::Nginx
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: zizmor --persona=pedantic --no-progress .github/workflows
-      - name: Dependency advisory sweep (OSV)
-        # Live and fail-closed by design: new advisories block stale pins, and
-        # an OSV outage must not produce false clean evidence.
-        run: python3 ci/tools/check-advisories.py --output advisory-receipt.json
-      - name: Upload reports
+          TEST_NGINX_BINARY: ${{ env.BUILD }}/objs/nginx
+          TEST_NGINX_PORT: ${{ env.TEST_BASE_PORT }}
+          TEST_NGINX_SERVROOT: ${{ github.workspace }}/ci/t/servroot
+          TEST_NGINX_TIMEOUT: "30"
+        run: prove ci/t/
+
+      - name: Prober rules
+        run: |
+          bash ci/t/harness/ci/prober/build.sh
+          bash ci/t/prober/run.sh nginx "$NGINX_VERSION"
+
+      - name: Live checks
+        run: ci/tools/live-checks.sh "$BUILD" counters gzip
+
+      - name: Unit tests
+        run: |
+          EXTRA_CFLAGS="--coverage -fprofile-arcs -ftest-coverage" bash ci/t/run-ban-unit.sh
+          COVERAGE=1 bash ci/tests/unit/run.sh
+
+      - name: Collect, and refuse less than the floor
+        run: |
+          set -o pipefail
+          bash ci/tools/coverage.sh 2>&1 | tee coverage-report.txt
+
+      - name: Upload the report
         if: always()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: security-reports
+          name: module-coverage
           path: |
-            ${{ github.workspace }}/flawfinder.log
-            ${{ github.workspace }}/clang-tidy.log
-            ${{ github.workspace }}/semgrep-first-party.json
-            ${{ github.workspace }}/advisory-receipt.json
+            cov.info
+            cov-mod.info
+            coverage-report.txt
           retention-days: 14
+
+  complete:
+    name: Complete run
+    needs: [build-test, prober, fuzz, asan, valgrind, codeql, security-scanners, windows, coverage]
+    if: ${{ !cancelled() && (!inputs.part || inputs.part == 'all') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Every part ran and passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: printf '%s' "$NEEDS" | ci/tools/ci-gate.py
+
+  notify:
+    name: Report the failure on Discord
+    needs: complete
+    if: ${{ failure() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Send the message
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_CHANNEL_BUILDS: ${{ secrets.DISCORD_CHANNEL_BUILDS }}
+        run: ci/tools/notify-discord.sh "CI Deep failed"

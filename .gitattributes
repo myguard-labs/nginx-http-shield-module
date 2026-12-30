@@ -1,0 +1,4 @@
+# Windows runners check text files out with CRLF, and a shell cannot read those.
+*.sh text eol=lf
+config text eol=lf
+.github/versions.env text eol=lf

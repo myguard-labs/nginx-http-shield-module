@@ -334,8 +334,17 @@ async def finish_after_route(proc, path):
     except TimeoutError as exc:
         content = path.read_bytes() if path.exists() else b""
         raise TimeoutError(f"final route log incomplete: {content!r}") from exc
-    proc.send_signal(signal.SIGQUIT)
-    require(await asyncio.wait_for(proc.wait(), 10) == 0, "nginx shutdown failed")
+    # Without a master, nginx misses a signal that lands just before epoll_wait.
+    async with asyncio.timeout(10):
+        while True:
+            if proc.returncode is None:
+                proc.send_signal(signal.SIGQUIT)
+            try:
+                status = await asyncio.wait_for(proc.wait(), 0.5)
+                break
+            except TimeoutError:
+                continue
+    require(status == 0, "nginx shutdown failed")
 
 
 async def run_one(row, nginx, module):

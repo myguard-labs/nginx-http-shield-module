@@ -28,23 +28,15 @@
 # build host -- so the security pass is not optional here.
 #
 # --persona=pedantic, not the default: the default already passes on this tree,
-# so gating on it would never go red. Pedantic is what caught the matrix
-# interpolations in ci-deep.yml and the undocumented CodeQL permissions. Findings
+# so gating on it would never go red. Findings
 # that are genuinely inapplicable get a `# zizmor: ignore[rule]` at the line,
 # with the reason -- never a blanket rule disable in zizmor.yml.
 #
 # --offline: no API calls from a commit hook. The online audits need a token and
 # only add repo-settings context, which belongs in a periodic review, not here.
 #
-# zizmor runs unconditionally, same as yamllint and actionlint above. All
-# workflow-level template-injection findings it once reported (unescaped
-# ${{ github.* }} / ${{ matrix.* }} interpolated straight into `run:` blocks,
-# including the Discord-webhook curl payloads in ci-deep.yml/build-test.yml)
-# are fixed by routing every interpolation through a step `env:` var. The two
-# survivors are genuine and carry an inline `# zizmor: ignore[rule]` with a
-# reason at the flagged line: the computed `env[matrix.version_key]` index in
-# build-test.yml/ci-deep.yml, and the documented `security-events: write` on
-# the CodeQL job in codeql.yml.
+# A value from ${{ }} goes into a `run:` block through a step `env:`, never
+# straight into the script text.
 #
 # Usage: ci/linter/lint-yaml.sh [files...]   Env: LINT_MODE=staged|all
 # Extend: yamllint rules live in .yamllint at the repo root.

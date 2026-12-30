@@ -1,0 +1,13 @@
+---
+name: Fuzzing
+on:
+  workflow_call:
+    inputs:
+      fuzz_seconds:
+        type: number
+        default: 0
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make fuzz

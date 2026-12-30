@@ -28,9 +28,7 @@ NGINX="${1:?usage: soak.sh <nginx-binary> [duration] [concurrency]}"
 DURATION="${2:-120}"
 CONC="${3:-8}"
 CURL_BIN="${SOAK_CURL:-curl}"
-# Overridable so two soak.sh callers (e.g. valgrind.yml and asan.yml) never
-# race on the same listener when GitHub Actions schedules their jobs in
-# parallel on the same runner.
+# Overridable: CI gives each job a port of its own.
 PORT="${SOAK_PORT:-18253}"
 
 WORK="$(mktemp -d)"
@@ -280,16 +278,24 @@ if ls "$WORK"/logs/asan* >/dev/null 2>&1; then
     cat "$WORK"/logs/asan*
     problems=1
 fi
-if ls "$WORK"/logs/valgrind.* >/dev/null 2>&1; then
-    if grep -qE 'ERROR SUMMARY: [1-9]|definitely lost: [1-9]' \
-        "$WORK"/logs/valgrind.* 2>/dev/null; then
-        echo "FAIL: valgrind errors:"
-        grep -E 'ERROR SUMMARY|definitely lost' "$WORK"/logs/valgrind.*
-        for _vglog in "$WORK"/logs/valgrind.*; do
-            grep -qE 'ERROR SUMMARY: [1-9]' "$_vglog" || continue
-            echo "---- $_vglog ----"
+# Every process must have written a clean summary. A worker that was killed, or a
+# Valgrind that never started, leaves none, and that is not a clean run. With the
+# master there must be more than one report.
+if [ "${USE_HELGRIND:-0}" = "1" ] || [ "${USE_VALGRIND:-0}" = "1" ]; then
+    reports=0
+    for _vglog in "$WORK"/logs/valgrind.*; do
+        [ -f "$_vglog" ] || continue
+        reports=$((reports + 1))
+        if ! grep -q 'ERROR SUMMARY: 0 errors' "$_vglog" ||
+            grep -q 'definitely lost: [1-9]' "$_vglog"; then
+            echo "FAIL: valgrind report without a clean summary: $_vglog"
             cat "$_vglog"
-        done
+            problems=1
+        fi
+    done
+    echo "valgrind: $reports report(s)"
+    if [ "$reports" -lt 2 ]; then
+        echo "FAIL: want a valgrind report of the master and of a worker"
         problems=1
     fi
 fi

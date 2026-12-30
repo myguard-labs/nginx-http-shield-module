@@ -11,8 +11,6 @@ make_fixture() {
     for file in \
         ci/tools/bump-tools.sh \
         .github/workflows/security-scanners.yml \
-        .github/workflows/ci-deep.yml \
-        .github/workflows/build-test.yml \
         ci/linter/install-linters.sh \
         ci/linter/lint-c.sh \
         ci/dependency-inventory.json \
@@ -35,7 +33,6 @@ PATH="$good/bin:$PATH" "$good/ci/tools/bump-tools.sh" >"$good/out"
 grep -q 'TOOLS_CHANGED=1' "$good/out"
 for file in \
     .github/workflows/security-scanners.yml \
-    .github/workflows/ci-deep.yml \
     ci/linter/install-linters.sh \
     ci/linter/lint-c.sh; do
     grep -q '9\.9\.9' "$good/$file"
@@ -47,9 +44,7 @@ done
 jq -e '.dependencies[] | select(.id == "semgrep") | .version == "9.9.9"' \
     "$good/ci/dependency-inventory.json" >/dev/null
 for file in \
-    .github/workflows/build-test.yml \
     .github/workflows/security-scanners.yml \
-    .github/workflows/ci-deep.yml \
     ci/linter/install-linters.sh; do
     old_zizmor=1.31.1
     new_zizmor=9.9.9

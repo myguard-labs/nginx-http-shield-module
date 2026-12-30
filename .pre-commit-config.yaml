@@ -181,7 +181,7 @@ repos:
         pass_filenames: true
         require_serial: true
 
-      # Mirrors the CI "Static analysis" step in build-test.yml: same enable
+      # Mirrors the cppcheck runs in ci/linter/lint-c.sh: same enable
       # set, same suppressions, same -I. Any of those diverging makes local
       # green stop predicting remote green, which is this file's whole job.
       #

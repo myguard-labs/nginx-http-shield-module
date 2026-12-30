@@ -1,18 +1,7 @@
 # nginx-http-shield-module
 
-[![Build&Test](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/build-test.yml/badge.svg)](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/build-test.yml)
-[![Lint](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/lint.yml/badge.svg)](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/lint.yml)
-[![Security
-Scanners](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/security-scanners.yml/badge.svg)](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/security-scanners.yml)
-[![Fuzzing](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/fuzzing.yml/badge.svg)](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/fuzzing.yml)
-[![Valgrind](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/valgrind.yml/badge.svg)](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/valgrind.yml)
-[![CodeQL](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/codeql.yml/badge.svg)](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/codeql.yml)
-[![A/UBSan](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/asan.yml/badge.svg)](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/asan.yml)
-[![Windows](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/windows-build.yml/badge.svg)](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/windows-build.yml)
-[![CI
-Deep](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/ci-deep.yml/badge.svg)](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/ci-deep.yml)
-[![Bump
-versions](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/bump.yml/badge.svg)](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/bump.yml)
+[![CI](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/ci.yml/badge.svg)](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/ci.yml)
+[![CI Deep](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/ci-deep.yml/badge.svg)](https://github.com/myguard-labs/nginx-http-shield-module/actions/workflows/ci-deep.yml)
 
 A bounded request filter for nginx and Angie. Shield matches compiled exploit
 forms in request targets, selected headers and eligible body prefixes. Run it
@@ -1251,6 +1240,7 @@ Fuzz locally:
 ```sh
 ci/tools/ci-build.sh                       # populate .build/ (fuzz needs headers)
 CC=clang bash ci/fuzz/build.sh
+ci/fuzz/run.sh                             # replay the corpus; `run.sh 60` also fuzzes
 ci/fuzz/fuzz_scan -max_total_time=60 -dict=ci/fuzz/fuzz.dict ci/fuzz/corpus/fuzz_scan
 ci/fuzz/fuzz_xff -max_total_time=60 ci/fuzz/corpus/fuzz_xff
 ci/fuzz/fuzz_gzip -max_total_time=60 ci/fuzz/corpus/fuzz_gzip
@@ -1311,26 +1301,7 @@ USE_VALGRIND=1 ci/tools/soak.sh .build/nginx-1.31.8-debug/objs/nginx 120 4
 
 ## CI
 
-A failure surfaces as a red run plus the uploaded artifact — no chat
-notifications wired.
-
-`ci.yml` is the sole `pull_request` entry point. Its eight `workflow_call`
-members run as parallel jobs with no `needs:` chaining, including both hosted
-Windows toolchains; `windows-build.yml` also remains manually dispatchable.
-
-| Workflow | Trigger | Gates |
-| --- | --- | --- |
-| `build-test.yml` | `workflow_call` (PR via `ci.yml`) + `workflow_dispatch` | multi-job build, strict-warning compile, full Test::Nginx suite, and the same suite again under ASan+UBSan |
-| `lint.yml` | `workflow_call` (PR via `ci.yml`) + `workflow_dispatch` | `ci/linter/run-all.sh` — shellcheck/shfmt, cppcheck-adjacent C style, Python (ruff), Perl (perlcritic), YAML (yamllint/actionlint), spelling (codespell) and the docs-drift/CI-policy checks below, plus `ci/linter/selftest.sh`'s negative controls on the gate itself |
-| `security-scanners.yml` | `workflow_call` (PR via `ci.yml`) + `workflow_dispatch` | flawfinder (blocks at ≥4), clang-tidy (`cert-*`, `security.*`), GCC `-fanalyzer` (advisory), C plus fully accounted first-party semgrep, online zizmor workflow auditing, and an OSV sweep of the machine-readable pinned-dependency inventory |
-| `fuzzing.yml` | `workflow_call` (PR via `ci.yml`) + `workflow_dispatch` | 120s `fuzz_scan`, 60s `fuzz_xff`, and 60s `fuzz_gzip`; committed corpora replay first |
-| `valgrind.yml` | `workflow_call` (PR via `ci.yml`) + `workflow_dispatch` | 60s Memcheck soak of a mixed attack/benign request storm against the debug build |
-| `codeql.yml` | monthly + `workflow_call` (PR via `ci.yml`) + `workflow_dispatch` | CodeQL `security-extended` C/C++ analysis |
-| `asan.yml` | `workflow_call` only (PR via `ci.yml`) | 60s ASan+UBSan request-storm soak against the static build — distinct from `build-test.yml`'s single-pass Test::Nginx-under-sanitizer job |
-| `windows-build.yml` | `workflow_call` (PR via `ci.yml`) + `workflow_dispatch` | native MSVC static and MinGW-w64 dynamic builds; module registration, directive positive/negative controls, and live benign/blocked request checks |
-| `ci-deep.yml` | monthly + `workflow_dispatch` | 4h fuzz, 10 min Memcheck **and** Helgrind soaks, nginx mainline+stable+angie build matrix |
-| `bump.yml` | weekly + `workflow_dispatch` | checks nginx.org/angie.software for newer pins, moves Action sha pins and linter versions, and opens a review-gated PR via the provisioned `BUMP_PR_TOKEN`. Source-archive authenticity must be independently verified and recorded before merge. |
-| `ci/tools/check-workflow-runners.sh` | pre-commit + local gate (no workflow, no badge) | enforces the runner trust boundary: fails the build if any `pull_request`-triggered workflow is set to run on a self-hosted runner, since that would hand a fork PR author code execution on the build host |
+What runs on a pull request and what runs monthly: [.github/CI.md](.github/CI.md).
 
 ## Linting
 
@@ -1339,21 +1310,6 @@ tracked C, shell, Python, Perl, YAML/workflow, documentation and generated-file
 surfaces, and exits nonzero when a required tool or selection is missing. See
 [`ci/linter/README.md`](ci/linter/README.md) for the checker inventory, focused
 `LINT_ONLY` runs, installation checks and negative controls.
-
-### Build caching
-
-`build-test.yml`'s `build` job and `codeql.yml` restore a ccache + per-mode
-build-tree cache via `.github/actions/build-cache` before calling
-`ci/tools/ci-build.sh` (`NO_CACHE=1` for `codeql.yml` — ccache serves a hit
-without invoking the compiler, which CodeQL's tracer can't see, so that job
-always builds cold). On a warm second run of the same ref, `configure` is
-skipped outright (stamped against the exact argv) and object compiles are
-served from ccache — locally, a same-mode rebuild after touching a source file
-went from a ~4.3s build to a ~0.06s no-op. The other build jobs (`test-nginx`,
-`asan`, `ban-unit`, `prober`, `coverage`, `runtime-tests`) call `ci-build.sh`
-directly and are not wired to this action yet. `apt`/`dpkg` package state is
-deliberately never cached — see the comment in
-`.github/actions/build-cache/action.yml`.
 
 ## See also
 

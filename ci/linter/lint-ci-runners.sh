@@ -9,8 +9,8 @@
 # subcommand. shield already has ci/tools/check-workflow-runners.sh, which
 # enforces exactly the property this checker is for -- every pull_request-
 # reachable workflow stays on a GitHub-hosted runner -- against this repo's
-# ACTUAL trust split (push/schedule/dispatch on self-hosted, PR-time on
-# ubuntu-latest; see build-test.yml, ci-deep.yml, bump.yml). Porting the
+# ACTUAL trust split (jobs that only CI Deep and bump.yml reach may use the
+# pool, every other job is hosted). Porting the
 # skeleton's TRUST_SPLITS/label-membership logic instead would encode the
 # SKELETON's runner-pool inventory, not shield's, and give two competing
 # sources of truth for the same boundary. So this script is a THIN WRAPPER:

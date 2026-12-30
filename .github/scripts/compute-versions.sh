@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sync-sha: ae09fabb38105311ffbb9677d470e399edc8f28c5dd333b85523d13100c758b0
+# sync-sha: 66ae8a2ab614cc4edf03f5a8a88535402849df5c883f7f8262fcc5c10ce28b93
 # Copyright (C) 2026 Thijs Eilander
 # SPDX-License-Identifier: BSD-2-Clause
 #
@@ -118,18 +118,16 @@ cat >"$VERSIONS_FILE" <<EOF
 # Keep KEY=value, no spaces, no quotes -- this file is both \`source\`d by
 # ci/tools/ci-build.sh and \`cat\`d into \$GITHUB_ENV.
 
-# nginx mainline -- the version every single-version job builds (build-test,
-# asan, valgrind, codeql, fuzzing, security-scanners, coverage, prober). Also
-# the ci-deep "mainline" matrix cell.
+# nginx mainline -- what a pull request builds, and every CI Deep job for one server.
 NGINX_VERSION=${NGX_MAINLINE}
 NGINX_VERSION_SHA256=${NGX_MAINLINE_SHA}
 
-# nginx stable -- ci-deep "stable" matrix cell only.
+# nginx stable -- CI Deep only (build-test.yml).
 NGINX_STABLE=${NGX_STABLE}
 NGINX_STABLE_SHA256=${NGX_STABLE_SHA}
 
-# Angie (webserver-llc) -- ci-deep "angie" matrix cell, and the prober's angie
-# leg in build-test.yml. Pinned to the tarball from download.angie.software,
+# Angie (webserver-llc) -- CI Deep only (build-test.yml and
+# prober.yml). Pinned to the tarball from download.angie.software,
 # NOT the GitHub tag archive: different bytes, so this digest is not
 # interchangeable with a github.com/webserver-llc one. ANGIE_VERSION is the
 # bare version; the upstream release tag is "Angie-<ver>".

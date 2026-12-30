@@ -4,7 +4,10 @@
 """Repo-policy checks over .github/workflows/ that no off-the-shelf linter makes.
 
     ci/linter/workflow_policy.py ports       per-job test port bands
-    ci/linter/workflow_policy.py docs        README <-> workflows drift
+    ci/linter/workflow_policy.py docs        README, .github/CI.md <-> workflows drift
+    ci/linter/workflow_policy.py cadence     members have no trigger of their own
+    ci/linter/workflow_policy.py inputs      numbers of a manual run go through fromJSON
+    ci/linter/workflow_policy.py coverage    no job or call went missing
 
 Each subcommand is wrapped by a ci/linter/lint-*.sh so run-all.sh picks it up by
 glob and a human can select it with LINT_ONLY. Exit: 0 clean, 1 findings,
@@ -82,9 +85,11 @@ BAND_VERIFIER = "ci/tools/max-port.sh"
 BINDERS = (
     re.escape(RUNTIME_DRIVER),
     r"(?<![\w./-])prove(?![\w./-])",
+    re.escape("ci/tools/soak.sh"),
     re.escape("ci/tools/coverage.sh"),
 )
 BINDER_RE = re.compile("|".join(BINDERS))
+BAND_WIDTH = 64  # as in ci/tools/max-port.sh
 
 
 def workflows() -> list[pathlib.Path]:
@@ -216,7 +221,7 @@ def _order_finding(where: str, node: dict) -> str | None:
 
 def check_ports() -> int:
     errors: list[str] = []
-    bands: dict[str, str] = {}  # port value -> "file:job" that claimed it
+    bands: dict[int, str] = {}  # first port -> "file:job" that claimed it
 
     for path in workflows():
         doc = load(path)
@@ -247,14 +252,17 @@ def check_ports() -> int:
             if not declared:
                 continue
 
-            port = declared.group(1)
-            if port in bands:
-                errors.append(
-                    f"{where} and {bands[port]} both claim TEST_BASE_PORT "
-                    f"{port} -- bands must be disjoint across ALL workflows"
-                )
-            else:
-                bands[port] = where
+            # Two bands overlap long before they are equal: a job binds ports up
+            # to its base + 63.
+            port = int(declared.group(1))
+            for other, owner in bands.items():
+                if abs(port - other) < BAND_WIDTH:
+                    errors.append(
+                        f"{where} claims TEST_BASE_PORT {port}, {owner} has "
+                        f"{other} -- bands of {BAND_WIDTH} ports must be disjoint "
+                        "across ALL workflows"
+                    )
+            bands[port] = where
 
             # A declared band that is not passed through is decoration: the
             # driver still binds its default.
@@ -287,8 +295,8 @@ def check_docs() -> int:
     """Every workflow is documented, and every documented workflow exists.
 
     The drift this catches is silent in both directions and neither direction
-    fails anything else: a workflow added without a README row is a gate nobody
-    knows exists (so nobody notices when it is later removed), and a README row
+    fails anything else: a workflow added without a row in the text is a gate nobody
+    knows exists (so nobody notices when it is later removed), and a row
     for a deleted workflow is a badge that 404s and a claim of coverage the repo
     does not have. Structural facts only -- deliberately NOT exact job counts or
     durations, which are the brittle claims that get a drift check deleted.
@@ -299,13 +307,17 @@ def check_docs() -> int:
         print("lint-docs-drift: no README.md", file=sys.stderr)
         return 2
     text = readme.read_text(encoding="utf-8")
+    # The README is for users of the module; the CI text is in a file of its own.
+    ci_text = ROOT / ".github" / "CI.md"
+    if ci_text.is_file():
+        text += ci_text.read_text(encoding="utf-8")
 
     names = {p.name for p in workflows()}
     for name in sorted(names):
         if name not in text:
             errors.append(
                 f"{name} exists under .github/workflows/ but is not mentioned "
-                "in README.md -- an undocumented gate"
+                "in README.md or .github/CI.md -- an undocumented gate"
             )
     # Only PATH-QUALIFIED references. A bare "ci.yml" in prose could mean any
     # file; ".github/workflows/ci.yml" is unambiguously a claim that this repo
@@ -313,13 +325,13 @@ def check_docs() -> int:
     for ref in sorted(set(re.findall(r"\.github/workflows/([\w.-]+\.ya?ml)", text))):
         if ref not in names:
             errors.append(
-                f"README.md references .github/workflows/{ref}, which does not "
+                f"the text references .github/workflows/{ref}, which does not "
                 "exist -- a dead link or a stale badge"
             )
     return report(
         "lint-docs-drift",
         errors,
-        f"{len(names)} workflow(s), all documented in README.md",
+        f"{len(names)} workflow(s), all documented",
     )
 
 
@@ -327,110 +339,90 @@ def check_docs() -> int:
 # cadence
 
 
+def called(uses: object) -> str | None:
+    """The workflow file that a `uses:` of a job names, in either spelling."""
+    if not isinstance(uses, str):
+        return None
+    match = re.fullmatch(r"[.$]/\.github/workflows/([\w.-]+\.ya?ml)", uses)
+    return match[1] if match else None
+
+
 def check_cadence() -> int:
-    """A PR-gate workflow must not also fire on push.
+    """A called workflow has no trigger of its own.
 
-    The repo gates on the PR only: the merge commit is identical to the tested
-    PR head, so a post-merge re-run buys nothing and just burns a runner. The
-    trap is that `workflow_call` does NOT suppress a standalone `push:` trigger
-    -- a file can be a well-behaved ci.yml member AND run again on every merge,
-    and the two use different concurrency keys so cancellation does not save it
-    either. Both runs are green, so nothing else in the repo notices.
+    `workflow_call` does not suppress the other triggers of a member. With `push:`
+    or `pull_request:` it runs twice for one change, with `schedule:` twice a month,
+    and with `workflow_dispatch:` a green run looks like a run of CI Deep. Every one
+    of those runs is green, so nothing else notices.
 
-    Checked structurally rather than by name: any workflow reachable from the
-    `pull_request` entry point via `workflow_call` owes the property. `schedule`
-    is untouched -- a periodic scan (codeql) is not a merge gate.
+    Members are found by following the calls of every workflow, not by name.
     """
     errors: list[str] = []
-
-    # The PR entry point(s), and what they call. A member is identified by its
-    # `uses: ./.github/workflows/<file>` reference, so this follows the actual
-    # wiring instead of assuming every workflow_call file is a PR member.
-    members: set[str] = set()
-    for path in workflows():
-        doc = load(path)
-        if "pull_request" not in events(doc):
-            continue
-        for _job, node in jobs(doc):
-            uses = node.get("uses")
-            if isinstance(uses, str):
-                members.add(pathlib.PurePosixPath(uses.split("@")[0]).name)
-
+    members = {
+        target
+        for path in workflows()
+        for _job, node in jobs(load(path))
+        if (target := called(node.get("uses")))
+    }
     if not members:
         raise PolicyError(
-            "no pull_request workflow calls any member -- either the entry "
-            "point moved or this check is looking at the wrong tree; refusing "
-            "to report clean"
+            "no workflow calls another one -- either the entry points moved or "
+            "this check is looking at the wrong tree; refusing to report clean"
         )
 
     for path in workflows():
         if path.name not in members:
             continue
-        evs = events(load(path))
-        if "push" in evs:
+        for extra in sorted(events(load(path)) - {"workflow_call"}):
             errors.append(
-                f"{path.name} is a PR gate (called by the pull_request entry "
-                "point) but also triggers on `push` -- it would run a second "
-                "time on every merge, testing a commit identical to the PR "
-                "head. Drop the `push:` trigger; workflow_call does not "
-                "suppress it."
-            )
-        if "pull_request" in evs:
-            errors.append(
-                f"{path.name} is a called member but also declares its own "
-                "`pull_request` trigger -- that is a second entry point, so a "
-                "PR would run it twice"
+                f"{path.name} is called by another workflow and also triggers on "
+                f"`{extra}` -- it would run a second time on its own. ci.yml and "
+                "ci-deep.yml decide when a member runs"
             )
 
     return report(
         "lint-ci-cadence",
         errors,
-        f"{len(members)} PR member(s), none re-running on push",
+        f"{len(members)} member(s), none with a trigger of its own",
     )
 
 
 # C01 coverage census: removing a named job or call must be deliberate.
 REQUIRED_JOBS = {
-    "ci.yml": {
-        "build-test",
-        "lint",
-        "fuzzing",
-        "valgrind",
-        "asan-soak",
-        "security-scanners",
-        "codeql",
-        "windows",
-    },
-    "build-test.yml": {
-        "validation",
-        "build",
-        "test-nginx",
-        "asan",
-        "reporter-tests",
-        "ban-unit",
-        "prober",
-        "coverage",
-        "runtime-tests",
-    },
-    "asan.yml": {"asan-soak"},
-    "fuzzing.yml": {"fuzz-regression"},
-    "valgrind.yml": {"memcheck-lite"},
+    "ci.yml": {"changes", "gate"},
+    "ci-deep.yml": {"coverage", "complete", "notify"},
+    "build-test.yml": {"test"},
+    "prober.yml": {"prober"},
+    "asan.yml": {"asan"},
+    "fuzzing.yml": {"fuzz"},
+    "valgrind.yml": {"soak"},
     "lint.yml": {"lint"},
     "security-scanners.yml": {"scanners"},
     "codeql.yml": {"analyze"},
     "windows-build.yml": {"msvc", "mingw"},
-    "ci-deep.yml": {"build-flavors", "fuzz", "memcheck", "helgrind", "scanners"},
     "bump.yml": {"bump"},
 }
+# entry point -> job -> the member that it must call
 REQUIRED_CALLS = {
-    "build-test": "build-test.yml",
-    "lint": "lint.yml",
-    "fuzzing": "fuzzing.yml",
-    "valgrind": "valgrind.yml",
-    "asan-soak": "asan.yml",
-    "security-scanners": "security-scanners.yml",
-    "codeql": "codeql.yml",
-    "windows": "windows-build.yml",
+    "ci.yml": {
+        "lint": "lint.yml",
+        "build-test": "build-test.yml",
+        "prober": "prober.yml",
+        "prober-asan": "prober.yml",
+        "security-scanners": "security-scanners.yml",
+        "asan": "asan.yml",
+        "fuzz-replay": "fuzzing.yml",
+    },
+    "ci-deep.yml": {
+        "build-test": "build-test.yml",
+        "prober": "prober.yml",
+        "fuzz": "fuzzing.yml",
+        "asan": "asan.yml",
+        "valgrind": "valgrind.yml",
+        "codeql": "codeql.yml",
+        "security-scanners": "security-scanners.yml",
+        "windows": "windows-build.yml",
+    },
 }
 
 
@@ -447,12 +439,11 @@ def check_coverage() -> int:
     required_events = {
         "ci.yml": {"pull_request"},
         "bump.yml": {"schedule"},
-        "ci-deep.yml": {"schedule"},
-        "codeql.yml": {"schedule", "workflow_call"},
+        "ci-deep.yml": {"schedule", "workflow_dispatch"},
         **{
             name: {"workflow_call"}
-            for name in REQUIRED_CALLS.values()
-            if name != "codeql.yml"
+            for calls in REQUIRED_CALLS.values()
+            for name in calls.values()
         },
     }
     for name, expected in required_events.items():
@@ -460,16 +451,21 @@ def check_coverage() -> int:
         if path.is_file():
             for event in sorted(expected - events(load(path))):
                 errors.append(f"{name}: required {event} trigger missing")
-    entry = WORKFLOWS / "ci.yml"
-    if entry.is_file():
+    for name, calls in REQUIRED_CALLS.items():
+        entry = WORKFLOWS / name
+        if not entry.is_file():
+            continue
         entry_jobs = dict(jobs(load(entry)))
-        for job, target in REQUIRED_CALLS.items():
-            uses = entry_jobs.get(job, {}).get("uses", "")
-            if not isinstance(uses, str) or uses not in (
-                f"./.github/workflows/{target}",
-                f"$/.github/workflows/{target}",
-            ):
-                errors.append(f"ci.yml:{job}: required call to {target} missing")
+        for job, target in calls.items():
+            if called(entry_jobs.get(job, {}).get("uses")) != target:
+                errors.append(f"{name}:{job}: required call to {target} missing")
+    # The sweep of outside advisories runs in one place only. Losing its input
+    # there would leave the job green and the sweep gone.
+    deep = WORKFLOWS / "ci-deep.yml"
+    if deep.is_file():
+        scanners = dict(jobs(load(deep))).get("security-scanners", {})
+        if (scanners.get("with") or {}).get("advisories") is not True:
+            errors.append("ci-deep.yml:security-scanners: advisories: true missing")
     for path in workflows():
         for job, node in jobs(load(path)):
             full_history = False
@@ -494,7 +490,54 @@ def check_coverage() -> int:
     return report("lint-ci-coverage", errors, "required jobs and calls present")
 
 
+def check_inputs() -> int:
+    """A number from `workflow_dispatch` reaches a member through fromJSON().
+
+    GitHub hands the inputs of a manual run over as strings, `type: number`
+    included. A member that declares the input as a number then refuses to
+    start: the run shows no job and no log for that call.
+
+    One shape only, a single fromJSON() around the whole value, also where an
+    input is just a condition: an expression is not worth parsing here.
+    """
+    errors: list[str] = []
+    numbers: dict[str, set[str]] = {}
+
+    for path in workflows():
+        data = load(path)
+        node = data.get("on", data.get(True))
+        call = node.get("workflow_call") if isinstance(node, dict) else None
+        inputs = call.get("inputs") if isinstance(call, dict) else None
+        numbers[path.name] = {
+            name
+            for name, spec in (inputs or {}).items()
+            if isinstance(spec, dict) and spec.get("type") == "number"
+        }
+
+    for path in workflows():
+        data = load(path)
+        if "workflow_dispatch" not in events(data):
+            continue
+        for job, spec in jobs(data):
+            passed = spec.get("with") or {}
+            for name in sorted(
+                numbers.get(called(spec.get("uses")), set()) & set(passed)
+            ):
+                value = str(passed[name])
+                wrapped = re.fullmatch(r"\$\{\{\s*fromJSON\([^()]*\)\s*\}\}", value)
+                if re.search(r"\binputs\b", value) and not wrapped:
+                    errors.append(
+                        f"{path.name} job `{job}` passes `{name}` as text -- "
+                        "wrap the whole expression in fromJSON()"
+                    )
+
+    return report(
+        "lint-ci-inputs", errors, "every number of a manual run goes through fromJSON"
+    )
+
+
 COMMANDS = {
+    "inputs": check_inputs,
     "coverage": check_coverage,
     "ports": check_ports,
     "docs": check_docs,

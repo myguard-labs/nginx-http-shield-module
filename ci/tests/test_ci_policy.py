@@ -48,26 +48,16 @@ class PolicyTests(unittest.TestCase):
         self.assertIn(old, content)
         path.write_text(content.replace(old, new, 1))
 
-    def assert_deep_budget(self):
-        workflow = yaml.load(
-            (self.root / ".github/workflows/ci-deep.yml").read_text(encoding="utf-8"),
-            Loader=yaml.BaseLoader,
-        )
-        jobs = workflow["jobs"]
-        self.assertEqual(jobs["build-flavors"]["strategy"]["max-parallel"], "1")
-        self.assertEqual(jobs["scanners"]["needs"], "build-flavors")
-        self.assertEqual(jobs["scanners"]["if"], "${{ !cancelled() }}")
-
     def test_missing_job(self):
         self.assertEqual(self.policy("coverage").returncode, 0)
-        self.mutate("build-test.yml", "  ban-unit:", "  removed-ban-unit:")
+        self.mutate("windows-build.yml", "  mingw:", "  removed-mingw:")
         result = self.policy("coverage")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("ban-unit: required job missing", result.stderr)
+        self.assertIn("mingw: required job missing", result.stderr)
 
     def test_replay_jobs_require_baseline_history(self):
         self.assertEqual(self.policy("coverage").returncode, 0)
-        path = self.root / ".github/workflows/build-test.yml"
+        path = self.root / ".github/workflows/ci-deep.yml"
         original = path.read_text()
         for old, new in (
             ("fetch-depth: 0", "fetch-depth: 1"),
@@ -110,12 +100,52 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("required call to asan.yml missing", result.stderr)
 
+    def test_redirected_deep_call(self):
+        self.mutate("ci-deep.yml", "workflows/valgrind.yml", "workflows/lint.yml")
+        result = self.policy("coverage")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            "ci-deep.yml:valgrind: required call to valgrind.yml", result.stderr
+        )
+
+    def test_deep_run_looks_up_the_advisories(self):
+        self.mutate("ci-deep.yml", "advisories: true", "advisories: false")
+        result = self.policy("coverage")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("advisories: true missing", result.stderr)
+
     def test_duplicate_trigger(self):
         self.assertEqual(self.policy("cadence").returncode, 0)
-        self.mutate("asan.yml", "  workflow_call:", "  push: {}\n  workflow_call:")
-        result = self.policy("cadence")
+        # codeql.yml is only called by CI Deep, so this also covers its members.
+        path = self.root / ".github/workflows/codeql.yml"
+        original = path.read_text()
+        for trigger in ("push", "schedule", "workflow_dispatch"):
+            path.write_text(
+                original.replace("  workflow_call:", f"  {trigger}:\n  workflow_call:")
+            )
+            result = self.policy("cadence")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"also triggers on `{trigger}`", result.stderr)
+
+    def test_number_of_a_manual_run_is_converted(self):
+        self.assertEqual(self.policy("inputs").returncode, 0)
+        path = self.root / ".github/workflows/ci-deep.yml"
+        original = path.read_text()
+        self.assertEqual(original.count("fromJSON(github.event_name"), 3)
+        path.write_text(
+            original.replace("fromJSON(github.event_name", "(github.event_name")
+        )
+        result = self.policy("inputs")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("also triggers on `push`", result.stderr)
+        for job in ("fuzz", "asan", "valgrind"):
+            self.assertIn(f"job `{job}` passes", result.stderr)
+
+    def test_overlapping_port_bands(self):
+        self.assertEqual(self.policy("ports").returncode, 0)
+        self.mutate("asan.yml", "TEST_BASE_PORT: '19264'", "TEST_BASE_PORT: '19260'")
+        result = self.policy("ports")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("must be disjoint", result.stderr)
 
     def test_unsafe_called_runner(self):
         self.assertEqual(self.runners().returncode, 0)
@@ -125,7 +155,7 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("runner is not an approved hosted runner", result.stderr)
 
     def test_coverage_wrapper_checks_when_git_listing_fails(self):
-        self.mutate("build-test.yml", "  ban-unit:", "  removed-ban-unit:")
+        self.mutate("windows-build.yml", "  mingw:", "  removed-mingw:")
         bindir = self.root / "bin"
         bindir.mkdir()
         git = bindir / "git"
@@ -151,17 +181,11 @@ class PolicyTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 1)
-        self.assertIn("ban-unit: required job missing", result.stderr)
+        self.assertIn("mingw: required job missing", result.stderr)
 
     def test_missing_callee_fails_closed(self):
         self.mutate("ci.yml", "workflows/asan.yml", "workflows/missing.yml")
         self.assertNotEqual(self.runners().returncode, 0)
-
-    def test_deep_ci_stays_within_four_self_hosted_slots(self):
-        self.assert_deep_budget()
-        self.mutate("ci-deep.yml", "      max-parallel: 1", "      max-parallel: 2")
-        with self.assertRaises(AssertionError):
-            self.assert_deep_budget()
 
 
 if __name__ == "__main__":

@@ -189,6 +189,7 @@ echo "Using nginx source: $NGX_SRC"
 CC="${CC:-cc}"
 
 NGX_INCS=(
+    -I"$DIR/abi" # before objs/: right type sizes for CC="gcc -m32"
     -I"$NGX_SRC/src/core"
     -I"$NGX_SRC/src/event"
     -I"$NGX_SRC/src/event/modules"
@@ -215,6 +216,9 @@ fi
 
 echo "==> Building $BIN with ${CC}"
 # shellcheck disable=SC2086  # $CC may legitimately carry flags (e.g. "gcc -m32")
+$CC "${OWN_CFLAGS[@]}" "${NGX_INCS[@]}" -c "$DIR/abi/check.c" \
+    -o "$DIR/abi-check.o"
+# shellcheck disable=SC2086
 # Keep the scan object name for coverage consumers; gcov maps the included
 # source back to the unchanged production file, including file-local helpers.
 $CC "${OWN_CFLAGS[@]}" "${NGX_INCS[@]}" -I"$ROOT/src" -c "$DIR/test_scan.c" \
